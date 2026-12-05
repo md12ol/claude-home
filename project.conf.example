@@ -1,0 +1,33 @@
+# project.conf: mechanical switches for a project's .claude/. Copy to <project>/.claude/project.conf.
+# Flat KEY=value, read by ~/.claude/hooks/lib.sh and grepped by skills; never run, so a value is text
+# ($HOME stays $HOME) and a key lib.sh does not know is ignored. Each value below is the default, which
+# a missing key or file takes; /start's quick set-up writes ISSUES=optional. Quote values with spaces.
+
+# Shape
+PEOPLE=solo                 # solo | shared     shared: work/<owner>/ from work/owners.txt
+MACHINES=single             # single | multi    multi: pull_main runs at session start; Machine: stamp in handoff
+SUB_REPOS=""                # code repos this .claude serves, space-separated; empty = the one repo around it
+WORK_PER_REPO=no            # no | yes          with SUB_REPOS: yes -> work/<repo>/current (repo = resolved checkout)
+ISSUES=required             # required | optional   required: start needs #<n>; spec.md must exist
+TRACKER_CLI=none            # none | gh
+TRACKER_REPO=""             # owner/repo for gh; empty with SUB_REPOS = the resolved sub-repo, always passed as -R
+TRACKER_FIRST=no            # no | yes          no: issues.md / hotfixes.md / deferred.md file mode
+MERGE=local                 # local | pr        local: done merges --no-ff itself; pr: done never merges
+BRANCH_PATTERN="<n>-<slug>" # <n>-<slug> | <topic> | <owner>_<slug>
+WORKTREES=""                # worktree root; empty = <the root /setup saved>/<project>, else ../<project>-worktrees; relative = from the project root
+
+# Guard
+BLOCK_MAIN=yes              # yes | no          refuse commit/push with main checked out in a code repo (managed projects only)
+PUSH_WARN=ask               # ask | notice      ask: permission prompt on git push; notice: no prompt, a note to Claude and to you
+
+# Check
+TEST_CMD=""                 # explicit commands or empty; nothing is guessed from the language
+BUILD_CMD=""
+LINT_CMD=""
+FMT_CMD=""                  # check mode only; never a formatter that writes
+
+# Identity (a sub-repo project's own docs repo; harmless elsewhere)
+DOCS_REPO_URL=""
+DOCS_REPO_NAME=".claude"
+DOCS_BRANCH=main
+HOST=github

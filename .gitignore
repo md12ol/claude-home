@@ -1,0 +1,28 @@
+# Allowlist. Everything under ~/.claude is ignored unless listed here, because the folder also holds
+# credentials, sessions, caches and app-managed skills (skills/synced/) that must never be tracked.
+*
+!.gitignore
+!.gitattributes
+!.shellcheckrc
+!CLAUDE.md
+!README.md
+!LICENSE
+!settings.json
+!project.conf.example
+!traps.md
+!install.sh
+!hooks/
+!hooks/**
+!githooks/
+!githooks/**
+!tests/
+!tests/**
+!skills/
+!skills/*/
+!skills/*/**
+!skills/*
+skills/synced/
+!agents/
+!agents/**
+__pycache__/
+*.pyc

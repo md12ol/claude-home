@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# pre-commit for the clone: refuses machine-specific settings keys, files that must never be tracked,
+# non-ASCII separators, CR bytes in a staged skill, hook or doc, and history in an added comment
+# line; then runs private/pre-commit, your own extra checks, where the clone has one.
+#
+#     githooks/pre-commit                    # as the hook: checks what is staged
+#     githooks/pre-commit --ascii-tracked    # only the separator check, over every tracked file
+set -uo pipefail
+
+# Stamps, separators and headings are ASCII. Refused: U+00B7 middle dot, U+2013 en dash, U+2014 em
+# dash and U+2026 ellipsis, as raw bytes or as an escape or entity that writes them. template.html
+# spells its punctuation as HTML entities, and hooks/test.sh may spell them in octal for the fixtures
+# that check readers accept those forms, as may skills/*/tests.sh. The patterns are
+# assembled at run time so that this file passes its own check.
+ascii_hits() {  # ascii_hits [--cached]: prints path:line:text for each offending line
+    local b='\' pat oct
+    pat="$(mktemp)" oct="$(mktemp)"
+    printf '%b\n' "${b}0302${b}0267" "${b}0342${b}0200${b}0223" "${b}0342${b}0200${b}0224" "${b}0342${b}0200${b}0246" >"$pat"
+    printf '%s\n' "${b}xc2${b}xb7" "${b}xe2${b}x80${b}x93" "${b}xe2${b}x80${b}x94" "${b}xe2${b}x80${b}xa6" \
+        "${b}u00b7" "${b}u2013" "${b}u2014" "${b}u2026" '&''middot;' '&''ndash;' '&''mdash;' '&''hellip;' >>"$pat"
+    printf '%s\n' "${b}302${b}267" "${b}342${b}200${b}223" "${b}342${b}200${b}224" "${b}342${b}200${b}246" >"$oct"
+    LC_ALL=C git grep "$@" -I -n -i -F -f "$pat" -- . ':(exclude)skills/generate-artifact/template.html'
+    LC_ALL=C git grep "$@" -I -n -i -F -f "$oct" -- . ':(exclude)skills/generate-artifact/template.html' ':(exclude)hooks/test.sh' ':(exclude)skills/*/tests.sh'
+    rm -f "$pat" "$oct"
+}
+
+if [[ "${1:-}" == --ascii-tracked ]]; then
+    cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
+    hits="$(ascii_hits)"
+    [[ -z "$hits" ]] && exit 0
+    printf 'non-ASCII separators (write " - ", ":" or "..."):\n%s\n' "$hits" >&2
+    exit 1
+fi
+
+bad=""
+for f in settings.json private/settings.json; do
+    if git diff --cached --name-only | grep -qxF "$f"; then
+        if git show ":$f" | grep -qE '"(allow|additionalDirectories)"[[:space:]]*:'; then
+            bad+="  $f carries permissions.allow or permissions.additionalDirectories (machine-specific; delete them)"$'\n'
+        fi
+    fi
+done
+while IFS= read -r path; do
+    case "$path" in
+        skills/synced/*|.credentials.json|settings.local.json|*/__pycache__/*|*.pyc)
+            bad+="  $path"$'\n' ;;
+    esac
+done <<<"$(git diff --cached --name-only)"
+hits="$(ascii_hits --cached)"
+[[ -z "$hits" ]] || bad+="  non-ASCII separators (write \" - \", \":\" or \"...\"):"$'\n'"$(sed 's/^/    /' <<<"$hits")"$'\n'
+# A CR byte in a skill or hook splits a snippet line when the file is read as text, and breaks a
+# script that Linux runs; the repo is LF-only. `.gitattributes` turns CRLF into LF as a file is
+# staged, so the index of a CRLF file is clean while the working copy, live through the ~/.claude
+# links, keeps every CR: staged files are read in the working tree. The index still catches a lone CR
+# (normalisation leaves those) that was staged and later edited out of the working copy.
+crspec=(-- 'skills/**' 'hooks/**' 'githooks/**' '*.sh' '*.md')
+crs="$( {
+    git diff --cached --name-only --diff-filter=ACMR -z "${crspec[@]}" | while IFS= read -r -d '' f; do
+        # tr counts the bytes: Git Bash's grep reads a CRLF line as LF. grep -I passes over binaries.
+        [[ -f "$f" ]] && LC_ALL=C grep -Iq . -- "$f" && [[ "$(tr -cd '\r' < "$f" | wc -c)" -gt 0 ]] && printf '%s\n' "$f"
+    done
+    LC_ALL=C git grep --cached -I -l -P '\r' "${crspec[@]}" 2>/dev/null
+} | sort -u)"
+[[ -z "$crs" ]] || bad+="  CR bytes (write \\\\r, and save the file as LF):"$'\n'"$(sed 's/^/    /' <<<"$crs")"$'\n'
+# An added comment line that tells history is refused; the audit's other kinds stay advice. A tree
+# without the comment-style skill has no such check. The audit is sourced in the subshell, which
+# spares the commit one process. Only its own refusal line refuses: an audit that fails any other
+# way, with whatever status, is reported and the commit goes on.
+story="${BASH_SOURCE[0]%/*}"; [[ "$story" != "${BASH_SOURCE[0]}" ]] || story=.
+story+="/../skills/comment-style/audit.sh"
+if [[ -f "$story" ]]; then
+    # shellcheck source=../skills/comment-style/audit.sh
+    hits="$(. "$story" --staged 2>&1)"; rc=$?
+    if [[ $rc -eq 1 && $'\n'"$hits" == *$'\n'"comment-style: refused: "* ]]; then
+        bad+="  history in added comment lines:"$'\n'"    ${hits//$'\n'/$'\n'    }"$'\n'
+    elif [[ $rc -ne 0 ]]; then
+        printf 'pre-commit: the comment audit did not run (exit %s): %s\n' "$rc" "$hits" >&2
+    fi
+fi
+# Your own extra checks: private/pre-commit, where this checkout has one, runs from the repo root (a
+# linked worktree has it only when git tracks it). What it prints is shown as printed when it exits
+# 0; any other exit refuses the commit, its lines listed.
+if [[ -f private/pre-commit ]]; then
+    own="$(bash private/pre-commit 2>&1)"; rc=$?
+    if [[ $rc -ne 0 ]]; then
+        bad+="  private/pre-commit (exit $rc):"$'\n'"    ${own//$'\n'/$'\n'    }"$'\n'
+    elif [[ -n "$own" ]]; then
+        printf '%s\n' "$own" >&2
+    fi
+fi
+if [[ -n "$bad" ]]; then
+    printf 'pre-commit: refused\n%s' "$bad" >&2
+    exit 1
+fi
+exit 0

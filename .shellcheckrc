@@ -1,0 +1,5 @@
+# shellcheck -S warning (LINT_CMD). Disabled here, repo-wide, because each is a false positive in
+# this layout: SC1010 flags the literal word `done` passed as a skill name to resolve.sh and
+# run_skill; SC2088 flags a tilde inside a message string, not a path; SC1090 flags sourcing
+# lib.sh by a computed path, which the scripts need since they run from any directory.
+disable=SC1010,SC2088,SC1090
