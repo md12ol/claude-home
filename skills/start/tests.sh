@@ -195,10 +195,17 @@ check "commit retrofit: staged changes stop; a tracked .claude/ stops docs" "STO
 check "commit retrofit: inside a repo stops" "STOP: $TT/else/app/sub is not the root of a git repo" "$(mkdir -p "$R/sub/.claude"; su "$TMP" commit retrofit "$R/sub" x)"
 N="$TMP/else/nogit"; mkdir -p "$N/.claude"; : > "$N/src.rs"; printf '.claude/\n' > "$N/.gitignore"; : > "$N/.claude/CLAUDE.md"
 out="$(su "$TMP" commit retrofit "$N" .gitignore)"
+printf 'settings.local.json\n' > "$N/.claude/.gitignore"
+again="$(su "$TMP" commit retrofit "$N" .gitignore)"
+git -C "$N" branch setup
 # guards: a code folder with no git can only take new, whose add -A commits the user's files with
-# the setup in one commit, or commits the docs (safety)
-check "commit retrofit: no git yet, an import commit of the folder's own files, then the setup alone" "committed <sha> Import existing files: 1 files|merged setup into main: <sha> Set up .claude|committed <sha> Initial working docs: 1 files|src.rs|.gitignore" \
-    "$(nosha "$out")|$(git -C "$N" show --name-only --format= HEAD^1)|$(git -C "$N" show --name-only --format= HEAD^2)"
+# the setup in one commit, or commits the docs (safety); or named files that hold no change, as a
+# .gitignore that had its `.claude/` line already, stop the retrofit before the docs commit
+# (contract: start/setup.md step 9 quotes `committed`; a run of its own: only a finished retrofit
+# leaves them unchanged); or that no-change path passes over a `setup` branch left unmerged and
+# reports the set-up as done (safety; a run of its own: the branch must be there with the files unchanged)
+check "commit retrofit: no git yet, an import commit of the folder's own files, then the setup alone" "committed <sha> Import existing files: 1 files|merged setup into main: <sha> Set up .claude|committed <sha> Initial working docs: 1 files|src.rs|.gitignore|nothing to commit in $TT/else/nogit: the named files hold no change|committed <sha> Set up working docs: 1 files|STOP: $TT/else/nogit already has a setup branch: merge or delete it, then run this again" \
+    "$(nosha "$out")|$(git -C "$N" show --name-only --format= HEAD^1)|$(git -C "$N" show --name-only --format= HEAD^2)|$(nosha "$again")|$(su "$TMP" commit retrofit "$N" .gitignore)"
 
 Q="$TMP/meadow/quick"; mkdir -p "$Q/.claude"; printf '.claude/\n' > "$Q/.gitignore"; printf 'settings.local.json\n' > "$Q/.claude/.gitignore"; : > "$Q/.claude/settings.local.json"; : > "$Q/main.py"
 qout="$(dec su "$TMP" conf "$Q" ISSUES=optional >/dev/null; su "$TMP" commit docs "$Q")"

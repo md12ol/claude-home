@@ -88,7 +88,7 @@ open_items() {
         oq || !NF { print; next }
         { match($0, /^[[:space:]]*/); ind = RLENGTH }
         cut && ind > cind { next }
-        /^[[:space:]]*[-*] ([[][xX][]]|~~|[[].[]] ~~)/ { cut = 1; cind = ind; k++; next }
+        /^[[:space:]]*([-*]|[0-9]+\.) ([[][xX][]]|~~|[[].[]] ~~)/ { cut = 1; cind = ind; k++; next }
         { cut = 0; print }
         END { if (k) print "(" k " done or struck items not shown: they are in the full: file)" }'
 }
@@ -117,7 +117,8 @@ if [[ "$mode" == load && "${MACHINES:-single}" == multi ]]; then
     # diverge they would only invite carrying on, so the STOP is the last line.
     if grep -q '^DIVERGED:' <<<"$mout"; then
         stamp="$(head -1 <<<"$mout" | sed -E 's/^\*\*Machine:\*\*[[:space:]]*//; s/  \(this machine: .*\)$//')"
-        echo "STOP: DIVERGED: the handoff's stamp is '$stamp'; this machine is '$(hostname) - $(git -C "${PROJECT_DIR:-$from}" rev-parse --short HEAD 2>/dev/null || echo 'no HEAD')'. Report both and end the turn; never merge, reset or reconcile."
+        host="$(head -1 <<<"$mout" | sed -E 's/^.*  \(this machine: (.*)\)$/\1/')"
+        echo "STOP: DIVERGED: the handoff's stamp is '$stamp'; this machine is '$host - $(git -C "${PROJECT_DIR:-$from}" rev-parse --short HEAD 2>/dev/null || echo 'no HEAD')'. Report both and end the turn; never merge, reset or reconcile."
         exit 1
     fi
 fi
@@ -197,8 +198,8 @@ pb="$(plan_branch "$plan")"
 branch_only=()
 if [[ -n "$pb" ]]; then
     for d in "${repos[@]}"; do
-        p="$(git -C "$d" worktree list --porcelain 2>/dev/null | tr -d '\r' | awk -v b="branch refs/heads/$pb" '/^worktree / { p = substr($0, 10) } $0 == b { print p; exit }')"
-        if [[ -n "$p" ]]; then p="$(cd "$p" 2>/dev/null && pwd)" && add_wt "$p"
+        p="$(plan_worktree "$d" "$pb")"
+        if [[ -n "$p" ]]; then add_wt "$p"
         elif git -C "$d" rev-parse --verify --quiet "refs/heads/$pb" >/dev/null; then branch_only+=("$d"); fi
     done
 fi
@@ -221,21 +222,23 @@ done
 if [[ "$mode" == load && "${PEOPLE:-solo}" == shared ]]; then
     echo "== collaborators"
     pat="${BRANCH_PATTERN:-}"
-    # One "dir<TAB>branch prefix<TAB>name" line per other owner; the prefix is empty when
-    # BRANCH_PATTERN does not start with text naming the owner.
+    # One line per other owner: dir, branch prefix and name, with a unit separator between them. The
+    # prefix is empty when BRANCH_PATTERN does not start with text naming the owner, and a read
+    # split on tabs would merge that empty field away.
     owners="$(tr -d '\r' < work/owners.txt 2>/dev/null | awk -v me="${OWNER_DIR:-}" '
         { sub(/[[:space:]]+#.*$/, ""); sub(/^[[:space:]]*#.*$/, ""); gsub(/\t/, " "); sub(/^ +/, "") }
         $0 == "" || $2 == "" || seen[$2]++ || $2 == me { next }
         { name = ""; for (i = 3; i <= NF; i++) name = name (i > 3 ? " " : "") $i; print $2 "\t" (name == "" ? $2 : name) }' |
         while IFS=$'\t' read -r dir name; do
             p=""; [[ "$pat" == *"<owner>"* ]] && { p="${pat//<owner>/$dir}"; p="${p%%<*}"; }
-            printf '%s\t%s\t%s\n' "$dir" "$p" "$name"
+            printf '%s\037%s\037%s\n' "$dir" "$p" "$name"
         done)"
     items=0
     first_line() { tr -d '\r' | grep -v '^[[:space:]]*$' | head -1; }
     if [[ -z "$owners" ]]; then echo "(no other owner in work/owners.txt)"
     else
         if [[ "$pat" != *"<owner>"* ]]; then echo "branches: not read (BRANCH_PATTERN '$pat' names no <owner>)"
+        elif [[ "${pat%%<owner>*}" == *"<"* ]]; then echo "branches: not read (BRANCH_PATTERN '$pat' has a placeholder before <owner>, so no prefix names the owner)"
         else
             bdirs=("${repos[@]}")
             [[ -e .git ]] && git remote get-url origin >/dev/null 2>&1 && bdirs+=("$CLAUDE_DIR")
@@ -246,7 +249,7 @@ if [[ "$mode" == load && "${PEOPLE:-solo}" == shared ]]; then
                 fi
                 printf '%s\n' "$heads" | tr -d '\r' | while IFS=$'\t' read -r _ ref; do
                     b="${ref#refs/heads/}"
-                    while IFS=$'\t' read -r _ p name; do
+                    while IFS=$'\037' read -r _ p name; do
                         [[ -n "$p" && "$b" == "$p"* ]] && { echo "branch $b ($name) in $(tool_path "$d")"; items=$((items + 1)); break; }
                     done <<<"$owners"
                 done
@@ -267,7 +270,7 @@ if [[ "$mode" == load && "${PEOPLE:-solo}" == shared ]]; then
                 fi
                 printf '%s\n' "$prs" | tr -d '\r' | while IFS=$'\t' read -r num head login title; do
                     [[ -n "$num" ]] || continue
-                    while IFS=$'\t' read -r dir p name; do
+                    while IFS=$'\037' read -r dir p name; do
                         if [[ "$login" == "$dir" || ( -n "$p" && "$head" == "$p"* ) ]]; then
                             echo "pr #$num $head by $login ($name) in $r: $title"; items=$((items + 1)); break
                         fi

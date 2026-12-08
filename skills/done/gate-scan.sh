@@ -31,9 +31,7 @@ plan="$CLAUDE_DIR/$WORK_CURRENT/plan.md"
 # Printed ready-made, so the model copies them as they are instead of formatting them.
 echo "== gate lines: copy these three as plain text, never in a code fence, then one numbered list"
 if [[ ! -e "$CLAUDE_DIR/.git" ]]; then
-  # The string parent, not $CLAUDE_DIR/.., which a .claude junction resolves into another repo.
-  code="${CLAUDE_DIR%/*}"
-  if git -C "$code" ls-files --error-unmatch -- .claude >/dev/null 2>&1 && ! git -C "$code" check-ignore -q .claude/work; then
+  if docs_in_code_repo "$CLAUDE_DIR"; then
     echo "save: code repo ($(tool_path "$CLAUDE_DIR") is tracked by the code repo, so a save commits nothing; the docs are committed with the code)"
   else echo "save: not a repo ($(tool_path "$CLAUDE_DIR") is not a git repo, so a save commits nothing)"; fi
 else

@@ -14,6 +14,11 @@ out="$(run_skill a b X=1)"
 git init -q "$TMP/r"
 # guards:
 check "empty reason" 1 1
+
+# feeds it with cat <<IN, as the skill does
+check "after a comment that names a heredoc" 1 1
+n=$((1 << shift))
+check "after a shift, unread" 1 1
 EOF
 cat > clean.sh <<'EOF'
 repo() { git init -q "$1"; }
@@ -62,11 +67,18 @@ check "audit: a bit check with no ledger entry, in a repo with private/ and in o
     "$(has '^audit: led/t\.sh:5 tagged bit with no entry in the test ledger: write the incident under `### has: none \\"yet\\"` in the `## t\.sh` section of .*/led/private/test-notes[.]md$' "$out")|$(has '^audit: nl/t\.sh:2 tagged bit with no entry in the test ledger: write the incident under `### has an entry` in the `## t\.sh` section of .*/cfg/test-notes[.]md$' "$out")|$(has '^audit: (led|nl)/' "$out")|$(has '^note: led/u\.sh has 2 checks tagged bit and no section in .*/led/private/test-notes[.]md$' "$out")"
 # guards: false hits on a builder's own init, a bare origin, another cd, a run after a fixture change, a fixture copied from SKILL.md, a .md read under a `bit` reason, a bit check in a file of no repo (bit),
 # a here-string or a digit in a heredoc name; a test file in another language reported clean having been read as shell, an
-# empty guards reason passed, or one unreadable file ending the audit of the rest (contract: /check's test-audit line)
+# empty guards reason passed, one unreadable file ending the audit of the rest, or a `<<` in a comment or in arithmetic
+# read as a heredoc with no end, so the rest of the file is reported clean unread (contract: /check's test-audit line)
 check "audit: clean.sh's lookalikes pass, a Python test is not covered, an empty reason is a hit, an unreadable file is named, the count and exit status hold" \
-    "0|1|1|1|test-style: 7 hits|1" "$(has '^audit: clean\.sh' "$out")|$(has '^not covered: x_test\.py ' "$out")|$(has '^audit: bad\.sh:9 `# guards:` with no reason' "$out")|$(has '^cannot read: nosuch\.sh$' "$out")|$(tail -n1 <<<"$out")|$rc"
-# guards: run.sh prints the audit's path as /tmp/..., which the file tools cannot open (bit | platform: Git Bash /tmp paths)
+    "0|1|1|1|2|test-style: 9 hits|1" "$(has '^audit: clean\.sh' "$out")|$(has '^not covered: x_test\.py ' "$out")|$(has '^audit: bad\.sh:9 `# guards:` with no reason' "$out")|$(has '^cannot read: nosuch\.sh$' "$out")|$(has '^audit: bad\.sh:(13 check with no `# guards:` line|14 `<<` opens a heredoc `shift` that never closes)' "$out")|$(tail -n1 <<<"$out")|$rc"
 mkdir -p "$TMP/cp/skills/test-style"; cp "$ROOT_DIR"/skills/test-style/{run,audit}.sh "$TMP/cp/skills/test-style/"; cp "$ROOT_DIR/skills/env-lib.sh" "$TMP/cp/skills/"
-check "run: the command line names the audit at its tool path" "\$ bash $(tp "$TMP/cp/skills/test-style/audit.sh") bad.sh" "$(bash "$TMP/cp/skills/test-style/run.sh" bad.sh 2>&1 | grep '^\$ ')"
+# A bare run in a project with an addendum of its own and one changed test file.
+R="$TMP/rp"; repo "$R"; mkdir -p "$R/.claude/local"; printf 'Local forms.\r\n' > "$R/.claude/local/test-style.md"; cp bad.sh "$R/tests.sh"
+out="$(cd "$R" && bash "$TMP/cp/skills/test-style/run.sh" 2>&1)"
+# guards: run.sh prints the audit's path as /tmp/..., which the file tools cannot open (bit | platform: Git Bash /tmp paths)
+check "run: the command line names the audit at its tool path" "\$ bash $(tp "$TMP/cp/skills/test-style/audit.sh") tests.sh" "$(grep '^\$ ' <<<"$out")"
+# guards: the project's addendum printed after the files are looked up, so a bare run with no test file changed prints none of it
+# (contract: CLAUDE.md, a skill reads its addendum before its first step; platform: CRLF)
+check "run: the project's addendum comes first on a bare run, without CRs" "--- local/test-style.md (wins over this file) ---|Local forms.|--- end of local/test-style.md ---" "$(head -n 3 <<<"$out" | paste -sd'|')"
 
 summary

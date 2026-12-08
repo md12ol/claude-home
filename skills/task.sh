@@ -16,6 +16,8 @@ mode="${1:-load}"
 . "$(dirname "${BASH_SOURCE[0]}")/env-lib.sh"
 [[ -n "${CLAUDE_DIR:-}" ]] || { echo "STOP: no .claude/ above $PWD"; exit 1; }
 [[ -n "${WORK_CURRENT:-}" ]] || { if [[ "${PEOPLE:-}" == shared && -z "${OWNER_DIR:-}" ]]; then echo "STOP: git user.email '${GIT_EMAIL:-}' is not in work/owners.txt"; else echo "STOP: cd into one of: ${SUB_REPOS:-}"; fi; exit 1; }
+# shellcheck source=save/planlib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/save/planlib.sh"
 c="$CLAUDE_DIR/$WORK_CURRENT"; p="$CLAUDE_DIR/$WORK_PARKED"
 case "$mode" in
     load)  live=CURRENT ;;
@@ -25,7 +27,7 @@ esac
 [[ -f "$c/plan.md" ]] && echo "$live: $(head -1 "$c/plan.md" | tr -d '\r')"
 [[ -d "$c" && ! -f "$c/plan.md" && -n "$(ls -A "$c" 2>/dev/null)" ]] && echo "LEFTOVERS: $(ls -A "$c" | tr '\n' ' ')"
 for d in "$p"/*/; do [[ -d "$d" ]] || continue
-  b="$(tr -d '\r' 2>/dev/null <"$d/handoff.md" | awk '!p && /^(\*\*)?Blocked on:(\*\*)?/ { p = 1; sub(/^(\*\*)?Blocked on:(\*\*)? */, ""); printf "%s", $(0); next } p && (/^$/ || /^\*\*/ || /^#/ || /^- /) { exit } p { printf " %s", $(0) } END { if (p) print "" }')"
+  b="$(blocked_on "$d/handoff.md")"
   echo "PARKED $(basename "$d"): ${b:-(no blocker recorded)}"
 done
 if [[ "$mode" == load && ! -d "$(dirname "$c")" ]]; then

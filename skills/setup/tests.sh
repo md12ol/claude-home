@@ -121,14 +121,19 @@ permissions.allow=[\"Bash(*)\"]"
 check "refused: an allow rule in SETTINGS stops every write" "1|1|marker|1|2" \
     "$rc|$(has '^NOT WRITTEN: permissions.allow ' "$out")|$([[ -e "$K/auto-update" ]] && echo marker)|$(grep -c '"light"' "$K/setup-settings.json")|$(grep -cxF -- "$landing" "$TMP/desk/rules.md")"
 
+# A desk folder named with a backslash (a nested folder on Git Bash) under a home named with an &.
+mkdir -p "$TMP/h&me"'/d\tesk/catalogue'; ap HOME="$TMP/h&me" DESK='~/d\tesk'; bs="$rc|$(grep '^desk:' "$K/rules/research-desk.md")"
 ap DESK=none AUTO_UPDATE=off WT_ROOT=default "SETTINGS=theme=null
 cleanupPeriodDays=60"; i2="$(inst)"; wt2="$([[ -e "$K/worktrees-root" ]] && echo kept || echo gone)"
 # guards: a rerun that cannot change or take back an answer: a key set back to default left in the
 # live file (contract: the null that hooks/settings_merge.py removes), the marker or desk line kept,
-# or a key the rerun did not name lost
+# or a key the rerun did not name lost; or a desk typed as a Windows path written with its
+# backslashes read as escapes, or one under ~/ refused where the home folder's name holds an &
+# (platform: backslash paths and Windows user names; one more apply.sh run, since no other answer
+# holds either character)
 check "rerun: desk line and marker removed, theme back to default and gone from the live file, the rest kept" \
-    "0|# kept note|none|null|0|None 60 acceptEdits ['Bash(kept)'] 1 True" \
-    "$rc|$(cat "$K/rules/research-desk.md")|$([[ -e "$K/auto-update" ]] && echo marker || echo none)|$("$PY" -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["theme"]))' "$K/setup-settings.json" | tr -d '\r')|$i2|$(live)"
+    "0|# kept note|none|null|0|None 60 acceptEdits ['Bash(kept)'] 1 True|0|desk: ~/d\\tesk" \
+    "$rc|$(cat "$K/rules/research-desk.md")|$([[ -e "$K/auto-update" ]] && echo marker || echo none)|$("$PY" -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["theme"]))' "$K/setup-settings.json" | tr -d '\r')|$i2|$(live)|$bs"
 
 K2="$TMP/cfg2"; cp "$K/settings.json" "$TMP/k1"
 ap CLAUDE_CONFIG_DIR="$K2" 'SETTINGS=theme="dark"'

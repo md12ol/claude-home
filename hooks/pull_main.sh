@@ -7,7 +7,8 @@
 #                                                 with the marker file <config dir>/auto-update
 #
 # Docs repo: $CLAUDE_DIR, when it is its own git clone on DOCS_BRANCH. Code repo: the main checkout,
-# only with main (or master) checked out, and not when it is the config repo (--config covers that).
+# only with main, master or the branch origin/HEAD names checked out, and not when it is the config
+# repo (--config covers that).
 # Only ever `merge --ff-only`; never merges, rebases or discards. An unreachable origin is silent; a
 # repo that cannot fast-forward gets one line. Exit 0.
 
@@ -75,7 +76,8 @@ fi
 cfg="$(config_dir)" && [[ -n "$code" && "$(phys_dir "$code")" == "$(phys_dir "$cfg")" ]] && code=""
 if [[ -n "$code" ]]; then
     br="$(git -C "$code" symbolic-ref --short -q HEAD)"
-    if [[ "$br" == main || "$br" == master ]]; then
+    if [[ "$br" == main || "$br" == master ]] ||
+       [[ -n "$br" && "origin/$br" == "$(git -C "$code" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)" ]]; then
         ff_only "$code" "$br" "$br"
     fi
 fi

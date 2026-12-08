@@ -50,7 +50,8 @@ if ((${#files[@]} == 0)); then
     echo "files: changed against ${AUDIT_BASE:0:10} in $top"
 fi
 for f in "${files[@]}"; do
-    [[ -f "$dir/$f" ]] || { echo "no such file: $f"; continue; }
+    p="$dir/$f"; [[ "$f" != /* && "$f" != [A-Za-z]:* ]] || p="$f"
+    [[ -f "$p" ]] || { echo "no such file: $f"; continue; }
     audit_covers "$f" || { audit_not_covered "$f"; continue; }
     echo "\$ LC_ALL=C.UTF-8 bash $(tool_path "$AUDIT") $f"
     audit_one "$dir" "$f"

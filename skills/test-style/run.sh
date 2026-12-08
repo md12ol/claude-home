@@ -12,6 +12,10 @@ shopt -s lastpipe
 audit="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/audit.sh"
 # shellcheck source=../env-lib.sh
 env_soft=1 . "$(dirname "${BASH_SOURCE[0]}")/../env-lib.sh"
+if [[ -n "${CLAUDE_DIR:-}" && -f "$CLAUDE_DIR/local/test-style.md" ]]; then
+    echo "--- local/test-style.md (wins over this file) ---"; tr -d '\r' <"$CLAUDE_DIR/local/test-style.md"
+    echo "--- end of local/test-style.md ---"
+fi
 files=("$@")
 if ((${#files[@]} == 0)); then
     mb=""
@@ -24,10 +28,6 @@ if ((${#files[@]} == 0)); then
     fi
     if ((${#files[@]} == 0)); then echo "no files: name them, or pass the test files touched this session"; exit 0; fi
     echo "files: changed against ${mb:0:10} in $top"
-fi
-if [[ -n "${CLAUDE_DIR:-}" && -f "$CLAUDE_DIR/local/test-style.md" ]]; then
-    echo "--- local/test-style.md (wins over this file) ---"; tr -d '\r' <"$CLAUDE_DIR/local/test-style.md"
-    echo "--- end of local/test-style.md ---"
 fi
 echo "\$ bash $(tool_path "$audit") ${files[*]}"
 bash "$audit" "${files[@]}"

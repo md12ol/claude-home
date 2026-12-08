@@ -14,7 +14,7 @@ env_soft=1 . "$(dirname "${BASH_SOURCE[0]}")/../env-lib.sh"
 dir="${CLAUDE_REPO:-}"
 [[ -n "$dir" ]] || { echo "STOP: no config repo checkout behind ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"; exit 1; }
 url="$(git -C "$dir" remote get-url origin 2>/dev/null | tr -d '\r')"
-repo="$(sed -nE 's#^(https://github\.com/|git@github\.com:)([^/]+/[^/]+)$#\2#p' <<<"$url")"
+repo="$(sed -nE 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+)$#\2#p' <<<"${url%/}")"
 repo="${repo%.git}"
 [[ -n "$repo" ]] || { echo "STOP: $(tool_path "$dir") has no GitHub origin (${url:-none})"; exit 1; }
 echo "repo=$repo dir=$(tool_path "$dir")"

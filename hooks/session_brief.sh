@@ -65,13 +65,13 @@ task_line() {  # task_line <plan.md>; a heading may have " - " or a non-ASCII da
     head -1 "$1" | tr -d '\r' | LC_ALL=C sed -E 's/^# Plan(: | - | [^ -~]+ )//'
 }
 counts_line() {  # counts_line <plan.md>
-    echo "Open [ ]: $(count '^[[:space:]]*- \[ \]' "$1")   Unverified [~]: $(count '^[[:space:]]*- \[~\]' "$1")"
+    echo "Open [ ]: $(count '^[[:space:]]*([-*]|[0-9]+\.) \[ \]' "$1")   Unverified [~]: $(count '^[[:space:]]*([-*]|[0-9]+\.) \[~\]' "$1")"
 }
 
 # The "Start here" block: a `**Start here:**` paragraph up to a blank line or the next bold label, or
 # a `## ... Start here` section up to the next heading or bold label. At most 12 lines.
 start_here() {  # start_here <handoff.md>
-    tr -d '\r' < "$1" 2>/dev/null | awk '
+    tr -d '\r' 2>/dev/null < "$1" | awk '
         !p && /^\*\*Start here/      { p = 1; mode = "para"; print; next }
         !p && /^## .*Start here/     { p = 1; mode = "sect"; print; next }
         p && mode == "para" && (/^$/ || /^\*\*/)                  { exit }
@@ -84,7 +84,9 @@ parked_lines() {  # parked_lines <parked dir> [label]
     for d in "$1"/*/; do
         [[ -d "$d" ]] || continue
         # The paragraph, joined: a handoff's lines are wrapped, so the first line alone is cut off.
-        blocker="$(tr -d '\r' < "$d/handoff.md" 2>/dev/null | awk '
+        # 2>/dev/null stands before the input, as in each such read in this file: bash opens
+        # redirections left to right, so only then is a missing file's error silenced.
+        blocker="$(tr -d '\r' 2>/dev/null < "$d/handoff.md" | awk '
             !p && /^(\*\*)?Blocked on:(\*\*)?/ { p = 1; printf "%s", $0; next }
             p && (/^$/ || /^\*\*/ || /^#/ || /^- /) { exit }
             p { printf " %s", $0 }
@@ -97,28 +99,32 @@ parked_lines() {  # parked_lines <parked dir> [label]
 # only the title).
 handoff_quote() {  # handoff_quote <HANDOFF.md>
     local q
-    q="$(tr -d '\r' < "$1" 2>/dev/null | grep -m1 '^>' | cut -c1-200)"
+    q="$(tr -d '\r' 2>/dev/null < "$1" | grep -m1 '^>' | cut -c1-200)"
     [[ -n "$q" ]] && echo "$q"
 }
 
 # Counts that ignore the template entry at the top of issues.md / traps.md (its heading opens `### <`).
 unfiled_count() {
-    tr -d '\r' < "$1" 2>/dev/null | awk '
+    tr -d '\r' 2>/dev/null < "$1" | awk '
         /^### / { real = ($0 !~ /^### </) }
         real && /Filed:.*not yet/ { n++ }
         END { print n + 0 }'
 }
-traps_count() { tr -d '\r' < "$1" 2>/dev/null | grep -c '^### [^<]' | head -1; }
+traps_count() { tr -d '\r' 2>/dev/null < "$1" | grep -c '^### [^<]' | head -1; }
 
 others_report() {
-    local dir name cur parked owners
+    local dir name cur parked owners r b d bases=("")
+    # A per-repo project keeps an owner's work one level down, in a folder per sub-repo.
+    if is_per_repo; then bases=(); for r in $SUB_REPOS; do bases+=("/$r"); done; fi
     # One line per owner, so a here-string: under Git Bash a `< <(...)` can read another process's data.
     owners="$(other_owners)"
     while IFS=$'\t' read -r dir name; do
         [[ -n "$dir" ]] || continue
-        cur=0; [[ -f "$W/$dir/current/plan.md" ]] && cur=1
-        parked=0
-        [[ -d "$W/$dir/parked" ]] && parked="$(find "$W/$dir/parked" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+        cur=0 parked=0
+        for b in "${bases[@]}"; do
+            [[ -f "$W/$dir$b/current/plan.md" ]] && cur=$((cur + 1))
+            for d in "$W/$dir$b/parked"/*/; do [[ -d "$d" ]] && parked=$((parked + 1)); done
+        done
         [[ "$cur" -gt 0 || "$parked" -gt 0 ]] && echo "$name: $cur current, $parked parked"
     done <<<"$owners"
 }
@@ -206,7 +212,7 @@ if [[ -n "${GT_REPO:-}" && ! "$cfg_dir" -ef "$GT_REPO" ]]; then
     [[ -n "$own" ]] && msg+="${msg:+; }$own not loaded, this machine has its own file of that name"
     [[ -n "$msg" ]] && echo "private/rules: $msg"
 fi
-[[ "$ISSUES" == "required" && ! -f "$CLAUDE_DIR/spec.md" ]] && echo "No spec.md: run spec before any work."
+[[ "$ISSUES" == "required" && ! -f "$CLAUDE_DIR/spec.md" ]] && echo "No spec.md: ask the user to type /spec before any work."
 if [[ "$TRACKER_CLI" == "none" ]]; then
     echo "Open issues: $(grep -l '^Status: open' "$W"/issues/*.md 2>/dev/null | wc -l | tr -d ' ')"
 fi

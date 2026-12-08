@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Prints the project environment as shell assignments, for skills to eval:
+# Prints the project environment as shell assignments to eval; a skill script loads them through
+# skills/env-lib.sh, which finds this file:
 #
-#     eval "$(bash "$HOME/.claude/hooks/env.sh")"          # from the current directory
-#     eval "$(bash "$HOME/.claude/hooks/env.sh" <dir>)"    # from <dir>
+#     eval "$(bash "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/env.sh")"          # from the current directory
+#     eval "$(bash "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/env.sh" <dir>)"    # from <dir>
 #
 # Always exits 0. Outside a project CLAUDE_DIR is "" and MANAGED=no; every key still has its default.
 # Paths in WORK_CURRENT / WORK_PARKED are relative to CLAUDE_DIR and "" when the skill must stop

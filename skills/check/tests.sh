@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tests for check/run.sh: one evidence line per command, SKIP for what may not run. Run through skills/test.sh.
+# Tests for check/run.sh: one evidence line per command, SKIP for what may not run; and for
+# test-lib.sh's isolation. Run through skills/test.sh.
+# shellcheck disable=SC2154  # _fix is set by test-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../test-lib.sh"
 # The worktree's own hooks, not the installed ones, so the suite tests the env.sh beside it.
 export CLAUDE_CONFIG_DIR="$ROOT_DIR"
@@ -66,15 +68,18 @@ rm "$TMP/failflag"
 P="$TMP/proj"; proj "$P" 'TEST_CMD="echo ok"' 'FMT_CMD="cargo fmt"'
 par repo_section; par reuse_section
 cd "$P" || exit 1
-printf '# Plan: X\r\n\r\n- [x] Done\r\n      Verify by: `true`\r\n- [~] Fix the parser (unverified since 2026-10-01)\r\n      Verify by: `bash test.sh` passes\r\n- [ ] Open\r\n2. [~] Look at it\r\n\r\n## Open questions\r\n' > "$P/.claude/work/current/plan.md"
+printf '# Plan: X\r\n\r\n- [x] Tick a `[~]` item\r\n      Verify by: `true`\r\n- [~] Fix the parser (unverified since 2026-10-01)\r\n      Verify by: `bash test.sh` passes\r\n- [ ] Open\r\n2. [~] Look at it\r\n\r\n## Open questions\r\n' > "$P/.claude/work/current/plan.md"
 out="$(run --no-audit)"; rc=$?
-# guards: a [~] item or its Verify by: missed or garbled, so the report pairs evidence with the wrong item; the plan lines land after the summary (contract: check/SKILL.md section 2, Plan items)
+# guards: a [~] item or its Verify by: missed or garbled, or a ticked item that names the marker in its text listed as one, so the report pairs evidence with the wrong item; the plan lines land after the summary (contract: check/SKILL.md section 2, Plan items)
 check "plan: one line per [~] item with its Verify by, CRLF and numbered items included, before the summary" \
     'plan: Fix the parser | `bash test.sh` passes|plan: Look at it | (no Verify by)|== summary' \
     "$(grep -A1 -E '^plan: ' <<<"$out" | sed 's/ - logs in .*//; s/: [0-9].*//' | paste -sd'|')"
 rm "$P/.claude/work/current/plan.md"
-# guards: the summary counts or the exit code drift from the evidence lines (contract: done/gate-scan.sh reads the counts, and orchestrate/merge.sh, where it exists, exits with rc), or a rewriting formatter runs instead of SKIP fmt (safety)
-check "run: statuses, summary and exit code" "PASS test|SKIP build|SKIP lint|SKIP fmt|1 pass, 0 fail, 3 skip, 0 hits|rc=0" "$(st)|$(sum)|rc=$rc"
+logs="$(sed -n 's/^== summary: .* - logs in //p' <<<"$out")"
+# guards: the summary counts or the exit code drift from the evidence lines (contract: done/gate-scan.sh reads the counts, and orchestrate/merge.sh, where it exists, exits with rc), or a rewriting formatter runs instead of SKIP fmt (safety);
+# or each test run leaves its log folders in the user's temp folder (platform: Git Bash /tmp is the user's temp folder, which nothing empties)
+check "run: statuses, summary and exit code; the logs inside the test's scratch dir" "PASS test|SKIP build|SKIP lint|SKIP fmt|1 pass, 0 fail, 3 skip, 0 hits|rc=0|1" \
+    "$(st)|$(sum)|rc=$rc|$([[ "${logs%/*}" -ef "$_fix/tmp" ]] && echo 1)"
 # guards: a non-ASCII separator in the output, which a cp1252 console mangles (platform: a cp1252 console)
 check "run: output is ASCII" 0 "$(ascii "$out")"
 
@@ -125,6 +130,13 @@ out="$(run --no-audit)"; rc=$?
 # or black's -l (line length) read as a list-only flag, so /check rewrites the tree (safety)
 check "conf: a missing script or tool (exit 127) is FAIL; black -l is not run" "2|1|FAIL test|SKIP build|FAIL lint|SKIP fmt|0 pass, 2 fail, 2 skip, 0 hits|rc=1" \
     "$(has '^FAIL +(test|lint) +exit 127 - ' "$out")|$(has '^SKIP +fmt +`black -l 100 .` would rewrite files' "$out")|$(st)|$(sum)|rc=$rc"
+
+# test-lib.sh's own isolation, read in a test file run alone with its scratch dir below a repo.
+repo "$TMP/above" && mkdir -p "$TMP/above/t"
+# guards: a fixture that is no repo resolves to a repo above the scratch dir, which the scripts under test then commit to or fetch (safety; a run of its own: no other case has a repo above its scratch dir);
+# or a test file run alone leaves its scratch dir in the user's temp folder (platform: Git Bash /tmp is the user's temp folder, which nothing empties)
+check "test-lib: a file run alone finds no repo above its scratch dir, and removes that dir on exit" "ran:|" \
+    "$(env -u TEST_TMP -u TEST_FIXTURES TMPDIR="$TMP/above/t" bash -c '. "$1"; echo "ran:$(git -C "$TMP" rev-parse --is-inside-work-tree 2>/dev/null)"' _ "$ROOT_DIR/skills/test-lib.sh")|$(ls -A "$TMP/above/t")"
 
 par_collect repo_section reuse_section
 summary

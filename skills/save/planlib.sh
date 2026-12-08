@@ -9,6 +9,8 @@
 #     plan_slug <plan.md>                      # `<slug> from=branch|heading`
 #     slug_ok <slug>                           # true when park/move.sh may park and load/unpark.sh find it
 #     plan_issue_file <docs> <plan.md>         # work/issues/<n>-*.md, relative to <docs>, or nothing
+#     blocked_on <handoff.md>                  # the `Blocked on:` paragraph without its label, or nothing
+#     docs_in_code_repo <docs>                 # true when the code repo tracks <docs>, its work/ not ignored
 #     plan_worktree <repo> <branch>            # the worktree of <repo> holding <branch>, or nothing
 #     repo_main <repo>                         # origin/HEAD's branch, else main, else master
 #     push_docs_main <repo>                    # pushes HEAD from main only: `pushed` or `not pushed: <why>`
@@ -42,13 +44,15 @@ plan_branch() {
         END { print (b != "" ? b : (c != "" ? c : t)) }' | sed '/^$/d'
 }
 
-# The archive and park slug: the branch without its <n>- or <owner>_ prefix, else the objective;
-# lowercase [a-z0-9-].
+# The archive and park slug: the branch without its <n>- prefix, and without its <owner>_ prefix
+# where BRANCH_PATTERN has one or is unset, else the objective; lowercase [a-z0-9-]. Under any
+# other pattern a first word ending in an underscore is part of the name.
 plan_slug() {
-    local b
+    local b pre='[0-9]+-'
     [[ -f "$1" ]] || return 0
+    [[ "${BRANCH_PATTERN-<owner>_}" != *"<owner>_"* ]] || pre+='|[A-Za-z0-9]+_'
     b="$(plan_branch "$1")"
-    if [[ -n "$b" ]]; then echo "$(printf '%s\n' "${b##*/}" | sed -E 's/^([0-9]+-|[A-Za-z0-9]+_)//' | _slugify) from=branch"
+    if [[ -n "$b" ]]; then echo "$(printf '%s\n' "${b##*/}" | sed -E "s/^($pre)//" | _slugify) from=branch"
     else echo "$(plan_title "$1" | _slugify) from=heading"; fi
 }
 _slugify() { tr 'A-Z_ ' 'a-z--' | tr -cd 'a-z0-9-' | sed -E 's/-+/-/g; s/^-|-$//g'; }
@@ -60,6 +64,25 @@ plan_issue_file() {
     n="$(plan_issue "$2")"
     [[ -n "$n" ]] || return 0
     for f in "$1"/work/issues/"$n"-*.md; do [[ -f "$f" ]] && { echo "${f#"$1"/}"; return 0; }; done
+}
+
+# The paragraph is bold or plain, its wrapped lines joined by a space; it ends at a blank line or
+# one opening with `**`, `#` or `- `. park/stamp.sh and load/unpark.sh remove it by the same rule.
+blocked_on() {
+    [[ -f "$1" ]] || return 0
+    tr -d '\r' < "$1" | awk '
+        !p && /^(\*\*)?Blocked on:(\*\*)?/ { p = 1; sub(/^(\*\*)?Blocked on:(\*\*)? */, ""); printf "%s", $0; next }
+        p && (/^$/ || /^\*\*/ || /^#/ || /^- /) { exit }
+        p { printf " %s", $0 }
+        END { if (p) print "" }'
+}
+
+# Asked of a <docs> with no .git of its own: docs the code repo tracks are committed with the code,
+# never by a save. The code repo is the string parent, not <docs>/.., which a .claude junction
+# resolves into another repo.
+docs_in_code_repo() {
+    local code="${1%/*}"
+    git -C "$code" ls-files --error-unmatch -- .claude >/dev/null 2>&1 && ! git -C "$code" check-ignore -q .claude/work
 }
 
 # The path as `cd` spells it, so it compares with PROJECT_DIR: git prints C:/... on Windows.
@@ -108,13 +131,14 @@ issue_log() {
     [[ $(tr -cd '\r' < "$f" | wc -c) -gt 0 ]] && eol=$'\r\n'
     tmp="$(mktemp)"
     # The line goes after the last non-blank line of `## Log`, before any section that follows it;
-    # with no `## Log`, at the end.
-    awk -v line="$line" -v closed="$closed" -v eol="$eol" '
+    # with no `## Log`, at the end. It comes through the environment, since awk -v eats backslashes.
+    PL_LINE="$line" awk -v closed="$closed" -v eol="$eol" '
+        BEGIN { line = ENVIRON["PL_LINE"] }
         { sub(/\r$/, "") }
         closed != "" && /^Status:/ && !/^Status: *closed/ { sub(/^Status: *[^ |]*/, "Status: closed " closed) }
         { l[NR] = $0 }
         /^## Log[[:space:]]*$/ { lg = NR; at = NR; next }
-        lg && !end && /^#{1,2} / { end = NR }
+        lg && !end && /^##? / { end = NR }
         lg && !end && $0 != "" { at = NR }
         END {
             if (!lg || !end) at = NR
@@ -135,9 +159,10 @@ eol_report() {
         <(git -C "$1" diff --cached --numstat --no-renames)
 }
 
-# The task lines holding <match> (a fixed string) as `<n>:<line>`, CR stripped.
+# The task lines holding <match> (a fixed string) as `<n>:<line>`, CR stripped. The match comes
+# through the environment, since awk -v eats backslashes.
 _plan_tasks() {
-    tr -d '\r' < "$1" | awk -v m="$2" '/^[[:space:]]*([-*]|[0-9]+\.) \[.\] / && index($0, m) { print NR ":" $0 }'
+    tr -d '\r' < "$1" | PL_MATCH="$2" awk 'BEGIN { m = ENVIRON["PL_MATCH"] } /^[[:space:]]*([-*]|[0-9]+\.) \[.\] / && index($0, m) { print NR ":" $0 }'
 }
 
 # The line number of the one task line holding <match>; otherwise `NO MATCH: ...`, or `AMBIGUOUS:

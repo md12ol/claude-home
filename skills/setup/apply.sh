@@ -62,11 +62,12 @@ if [[ -n "$wtroot" && "$wtroot" != default ]]; then
     [[ -d "${wa:-/}" ]] || no "WT_ROOT: $wtroot cannot be made: $wa is a file"
 fi
 if [[ -n "$desk" && "$desk" != none ]]; then
-    x="${desk/#\~/$HOME}"
+    x="$desk"; [[ "$x" != '~/'* ]] || x="$HOME/${x#\~/}"
     [[ -d "$x/catalogue" || -f "$x/rules.md" ]] || no "desk: $desk holds no desk (no catalogue/ or rules.md); research-desk/init.sh makes one"
 fi
 [[ -z "$auto" || "$auto" == on || "$auto" == off ]] || no "AUTO_UPDATE is '$auto', not on or off"
-[[ -z "$style" || -f "${style/#\~/$HOME}" ]] || no "email style: no file $style"
+sx="$style"; [[ "$sx" != '~/'* ]] || sx="$HOME/${sx#\~/}"
+[[ -z "$style" || -f "$sx" ]] || no "email style: no file $style"
 ss="$cfg/setup-settings.json"
 if [[ -n "$settings" ]]; then
     PY="$(find_python)" || no "SETTINGS needs Python 3, and none was found"
@@ -89,7 +90,8 @@ if [[ -n "$fetch" ]]; then
     [[ -n "$dk" ]] || dk="${RD_DESK:-}"
     [[ -n "$dk" ]] || dk="$(sed -n 's/^desk: *//p' "$cfg/rules/research-desk.md" 2>/dev/null | head -n 1 | tr -d '\r')"
     [[ -n "$dk" ]] || no "DESK_FETCH: no desk named (DESK, RD_DESK or a desk: line)"
-    dr="${dk/#\~/$HOME}/rules.md"
+    [[ "$dk" != '~/'* ]] || dk="$HOME/${dk#\~/}"
+    dr="$dk/rules.md"
     [[ -f "$dr" ]] || no "DESK_FETCH: no file $(tool_path "$dr")"
     awk -v a="$direct" -v b="$landing" -v w="$want" '
         { l = $0; sub(/\r$/, "", l) }
@@ -132,7 +134,8 @@ if [[ -n "$desk" ]]; then
     rules="$cfg/rules/research-desk.md" line=""
     [[ "$desk" == none ]] || line="desk: $desk"
     if [[ -f "$rules" ]]; then
-        awk -v line="$line" '
+        # ENVIRON, not -v: awk -v would read a backslash in the desk's path as an escape sequence.
+        DESK_LINE="$line" awk 'BEGIN { line = ENVIRON["DESK_LINE"] }
             /^desk:/ { if (!done && line != "") print line; done = 1; next }
             { print }
             END { if (!done && line != "") print line }' "$rules" > "$tmp/rules"
@@ -146,7 +149,7 @@ fi
 
 if [[ -n "$style" ]]; then
     st="$cfg/email-style.md"
-    cp "${style/#\~/$HOME}" "$tmp/style"
+    cp "$sx" "$tmp/style"
     if [[ -z "$dry" && -f "$st" ]] && ! cmp -s "$st" "$tmp/style"; then
         cp "$st" "$st.prev" && echo "kept the previous one as $(tool_path "$st.prev")"
     fi

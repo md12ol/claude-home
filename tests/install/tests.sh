@@ -37,7 +37,7 @@ for p in sys.argv[1:]:
 print(json.dumps(r,sort_keys=True))' "$@" | tr -d '\r'; }
 # shown <output> <failed parts>: the install output, indented, when a check on it failed.
 shown(){ [[ -z "$2" ]] || sed 's/^/  | /' <<<"$1"; }
-want="$(over "$REPO/private/settings.json" "$REPO/settings.json")"
+want="$(over "$REPO/settings.json" "$REPO/private/settings.json")"
 echo "old hook" > "$DOT/hooks/old.sh"
 echo "old rules" > "$DOT/CLAUDE.md"
 
@@ -47,6 +47,7 @@ f=""
 [[ -L "$DOT/skills" && -f "$DOT/skills/synced/app-skill/SKILL.md" ]] || f+=" skills"
 [[ -f "$REPO/skills/synced/app-skill/SKILL.md" ]] || f+=" synced-moved"
 git -C "$REPO" check-ignore -q skills/synced/app-skill/SKILL.md || f+=" synced-ignored"
+git -C "$REPO" check-ignore -q skills/.trash/app-skill/SKILL.md || f+=" trash-not-ignored"
 # The clone that holds the public list does not ignore its own private/; a public clone's .gitignore does.
 if [[ -f "$ROOT_DIR/private/public-files.txt" ]]; then ! git -C "$REPO" check-ignore -q private/traps.md || f+=" private-ignored"
 else git -C "$REPO" check-ignore -q private/traps.md || f+=" private-not-ignored"; fi
@@ -63,7 +64,8 @@ else git -C "$REPO" check-ignore -q private/traps.md || f+=" private-not-ignored
 # its name, the link a moved clone left is not made again, or
 # core.hooksPath (the pre-commit that refuses machine keys) is unset (safety: install.sh's header promises it reversible);
 # or the clone that holds the public list hides its private/traps.md, so its global traps never reach another machine (bit);
-# or a public clone's .gitignore leaves private/ un-ignored, so git add -A commits a user's own (safety)
+# or a public clone's .gitignore leaves private/ un-ignored, so git add -A commits a user's own (safety);
+# or .gitignore leaves skills/.trash/, which the app writes through the link, un-ignored, so git add skills commits it (safety)
 check "first run: links, synced moved and ignored, private/ not ignored here and ignored in a public clone, old files aside, app dirs and the machine's rules untouched, private/rules linked, hooksPath" "" "$f"; shown "$out" "$f"
 f=""
 grep -q 'Bash(x)' "$DOT/settings.json" && [[ ! -f "$DOT/settings.json.pre-global" ]] || f+=" overwritten"
@@ -85,7 +87,7 @@ cp "$DOT/settings.json.pre-global" "$T/pg1"; echo '{"model":"edited"}' > "$DOT/s
 f=""
 cmp -s "$T/pg1" "$DOT/settings.json.pre-global" || f+=" first-backup-overwritten"
 grep -qs edited "$DOT/settings.json.pre-global.1" || f+=" second-previous-lost"
-[[ "$(js "$DOT/settings.json" 'json.dumps(d,sort_keys=True)')" == "$(over "$DOT/settings.json.pre-global.1" "$REPO/private/settings.json" "$REPO/settings.json")" ]] || f+=" not-merged"
+[[ "$(js "$DOT/settings.json" 'json.dumps(d,sort_keys=True)')" == "$(over "$DOT/settings.json.pre-global.1" "$REPO/settings.json" "$REPO/private/settings.json")" ]] || f+=" not-merged"
 cp "$DOT/settings.json" "$T/s1"
 out1="$(cd "$REPO" && HOME="$FH" bash install.sh --settings 2>&1)"
 cmp -s "$T/s1" "$DOT/settings.json" || f+=" rerun-changed-it"
@@ -137,6 +139,8 @@ check "uninstall restores hooks, CLAUDE.md, synced and settings.json, removes ag
 # A second HOME, with a space in its path, where install seeds settings.json itself.
 FH2="$T/with space"; mkdir -p "$FH2"; cp -r "$REPO" "$FH2/Claude"; rm -rf "$FH2/Claude/private/rules" "$FH2/Claude/agents" "$FH2/Claude/skills/add-skill"
 mkdir -p "$FH2/.claude/skills/mine"; : > "$FH2/.claude/skills/mine/SKILL.md"
+# A link of the user's own, to a file outside HOME.
+echo "linked rules" > "$T/mine.md"; link "$T/mine.md" "$FH2/.claude/CLAUDE.md"
 f=""
 out4="$(cd "$FH2/Claude" && HOME="$FH2" bash install.sh 2>&1)" || f+=" install-exit"
 grep -q '^parked your own skills in .*: mine (Claude no longer sees them)$' <<<"$out4" || f+=" parked-line"
@@ -157,13 +161,17 @@ mkdir -p "$T/cpbin"; printf '#!/bin/sh\ncase "$*" in *pre-uninstall*) exit 1 ;; 
 (cd "$FH2/Claude" && PATH="$T/cpbin:$PATH" HOME="$FH2" bash install.sh --uninstall >/dev/null 2>&1) && f+=" failed-copy-exit-0"
 grep -qs app-wrote "$FH2/.claude/settings.json" && [[ -f "$FH2/.claude/settings.json.seeded" ]] || f+=" failed-copy-removed-it"
 out4+=$'\n'"$(cd "$FH2/Claude" && HOME="$FH2" bash install.sh --uninstall 2>&1)"
-[[ "$(ls -A "$FH2/.claude" | tr '\n' ' ')" == "settings.json.pre-merge settings.json.pre-uninstall setup-settings.json skills " ]] || f+=" seeded-settings-left"
+[[ "$(ls -A "$FH2/.claude" | tr '\n' ' ')" == "CLAUDE.md settings.json.pre-merge settings.json.pre-uninstall setup-settings.json skills " ]] || f+=" seeded-settings-left"
+[[ -L "$FH2/.claude/CLAUDE.md" && "$FH2/.claude/CLAUDE.md" -ef "$T/mine.md" ]] || f+=" own-link-lost"
+[[ -f "$FH2/.claude/skills/mine/SKILL.md" && -d "$FH2/.claude/skills/synced" ]] || f+=" own-skills-not-merged-back"
 grep -qs app-wrote "$FH2/.claude/settings.json.pre-uninstall" || f+=" edit-lost"
 # guards: uninstall leaves the settings.json install seeded, edited or not, or --settings keeps that
 # seed as the .pre-global uninstall puts back, so every session runs hooks that are gone (safety; the
 # --settings run is the one way the seed reaches .pre-global), or --settings drops a hook the user
 # added to the seed, or uninstall loses the edit, also when its copy fails (safety; the failed-copy
-# uninstall is its own run), or install writes in HOME outside
+# uninstall is its own run), or install removes a link of the user's own where it should keep it
+# aside, or a second uninstall removes it once it is back, or uninstall drops the user's own skills
+# when it merges the folder kept aside into the one synced went back to (safety), or install writes in HOME outside
 # ~/.claude, or makes rules/ for a clone with no private/rules/ (bit;
 # safety: install.sh's header promises it reversible), or fails, links agents/ or names /add-skill in
 # a clone without them (contract: a clone may ship without agents/ or the add-skill skill)
@@ -213,12 +221,15 @@ for d in "$R5" "$R5/sub" "$CPY" rel; do
     cc "$d"; [[ $rc -ne 0 && "$o" == "stopped: "* && "$o" != *$'\n'* ]] || f+=" ${d##*/}"
 done
 cc "$R5" --uninstall; [[ $rc -ne 0 ]] || f+=" uninstall-in-clone"
+(cd "$REPO" && HOME="$FH5" bash install.sh --uninstall >/dev/null 2>&1) && f+=" uninstall-from-another-clone"
 [[ "$(snap "$FH5")" == "$s5" ]] || f+=" home-or-clone-changed"
 [[ "$(snap "$CPY")" == "$sc" && ! -e "$R5/sub" ]] || f+=" copy-changed"
 # guards: CLAUDE_CONFIG_DIR naming the clone, a folder in it, a copy of the repo or a relative path,
-# where links and the settings removal would move the repo's own hooks/ aside or delete its settings.json (safety)
-check "CLAUDE_CONFIG_DIR at the clone, inside it, at a repo copy or relative: one line, exit non-zero, nothing changed" "" "$f"
+# where links and the settings removal would move the repo's own hooks/ aside or delete its settings.json (safety);
+# or --uninstall run from another clone taking away this one's links and its seeded settings.json (safety)
+check "CLAUDE_CONFIG_DIR at the clone, inside it, at a repo copy or relative, or --uninstall from another clone: exit non-zero, nothing changed" "" "$f"
 f=""
+cc "$ALT" --unistall; [[ $rc -ne 0 && ! -e "$ALT" ]] || f+=" unknown-argument-installed"
 cc "$ALT" --uninstall
 [[ $rc -ne 0 && "$o" == *"no install of this clone in"* && "$o" == *"~/.claude holds one"* && ! -e "$ALT" ]] || f+=" uninstall-elsewhere"
 cc "$ALT"; [[ $rc -eq 0 && -L "$ALT/hooks" && "$ALT/hooks" -ef "$R5/hooks" && -f "$ALT/settings.json" && "$(rules_in "$ALT")" == "again.md dang.md shared.md x.md " ]] || f+=" install"
@@ -234,7 +245,8 @@ cc "$ALT" --uninstall; [[ $rc -eq 0 && -z "$(rules_in "$ALT")" ]] || f+=" uninst
 # ~/.claude, or an uninstall there finding nothing and reporting success, or finding only rules
 # links and leaving them (safety; contract: the /setup install: line, skills/setup/state.sh), or a
 # seed made before settings.json.seeded existed stays unmarked, so --settings keeps it as the
-# .pre-global uninstall puts back (safety; the re-run that marks it is its own run)
+# .pre-global uninstall puts back (safety; the re-run that marks it is its own run), or an argument
+# install.sh does not know, a mistyped --uninstall, runs a full install (safety)
 check "CLAUDE_CONFIG_DIR elsewhere: install, --settings and --uninstall work there only; an uninstall that finds nothing says so" "" "$f"
 
 mkdir -p "$T/oldbash"; sed 's/"${BASH_VERSINFO:-0}"/3/' "$ROOT_DIR/install.sh" > "$T/oldbash/install.sh"

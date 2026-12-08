@@ -13,7 +13,10 @@ set -uo pipefail
 [[ -n "${CLAUDE_DIR:-}" ]] || { echo "STOP: no .claude/ above $PWD"; exit 1; }
 [[ -n "${WORK_CURRENT:-}" ]] || { if [[ "${PEOPLE:-}" == shared && -z "${OWNER_DIR:-}" ]]; then echo "STOP: git user.email '${GIT_EMAIL:-}' is not in work/owners.txt"; else echo "STOP: cd into one of: ${SUB_REPOS:-}"; fi; exit 1; }
 m="$(grep -m1 '^\*\*Machine:\*\*' "$CLAUDE_DIR/$WORK_CURRENT/handoff.md" 2>/dev/null | tr -d '\r')"
-echo "${m:-no Machine: stamp}  (this machine: $(hostname))"
+# The name as machine_stamp in hooks/lib.sh writes it: a bare `hostname` prints a dotted name in
+# full, and the machine that wrote the stamp would read as another.
+host="$(hostname -s 2>/dev/null || uname -n 2>/dev/null || echo unknown)"
+echo "${m:-no Machine: stamp}  (this machine: $host)"
 sha="$(printf '%s' "$m" | grep -oE '\b[0-9a-f]{7,40}\b' | tail -1)"
 has() { git -C "$1" cat-file -e "$sha^{commit}" 2>/dev/null; }
 # Only the docs repo is pulled before this runs, so a commit another machine pushed to the code

@@ -6,7 +6,7 @@ unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
 #
 #     . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"      # from a hook beside it (global or a project copy)
 #     . "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/lib.sh"   # from a project's bin/ script
-#     eval "$(bash "$HOME/.claude/hooks/env.sh")"      # from a skill: the same values, as assignments
+#     . "$(dirname "${BASH_SOURCE[0]}")/../env-lib.sh"       # from a skill script: the same values, as shell variables
 #
 # Resolution contract:
 #   * The project is found from the LOGICAL working directory handed in by the caller, never from
@@ -23,16 +23,14 @@ unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
 
 # --- platform
 # Hooks run on every Bash call, and on Windows starting a process is slow, so the helpers below
-# use bash builtins (no cygpath, basename or dirname) and cache what they can.
+# use bash builtins (no cygpath, basename or dirname).
 
 # On Windows, python3/python can be Store aliases that exit non-zero; probe rather than assume.
-# The answer is cached for the life of the shell: probing a Store alias is slow.
 find_python() {
-    if [[ -n "${_LIB_PY:-}" ]]; then echo "$_LIB_PY"; return 0; fi
     local c cands="python3 python py"
     is_windows && cands="py python3 python"     # the py launcher starts faster than the alias
     for c in $cands; do
-        "$c" -c 'import sys' >/dev/null 2>&1 && { _LIB_PY="$c"; echo "$c"; return 0; }
+        "$c" -c 'import sys' >/dev/null 2>&1 && { echo "$c"; return 0; }
     done
     return 1
 }
@@ -191,10 +189,11 @@ export CLAUDE_REPO
 #   CLAUDE_DIR    the .claude/ directory serving <dir> ("" when none)
 #   PROJECT_DIR   its parent, by the LOGICAL path (so multi/RepoA/.claude -> RepoA)
 #   CHECKOUT_DIR  the main checkout containing <dir>, "" outside git; a worktree maps to its main checkout
-# Returns 1 when no .claude/ is found.
+# Returns 1 when no .claude/ is found. _LIB_RESOLVED then tells load_conf and resolve_owner that the
+# empty CLAUDE_DIR is an answer; it is never exported, so a child process resolves for itself.
 claude_resolve() {
     local start="${1:-$PWD}" dir common="" main="" toplevel="" out parent
-    CLAUDE_DIR=""; PROJECT_DIR=""; CHECKOUT_DIR=""
+    CLAUDE_DIR=""; PROJECT_DIR=""; CHECKOUT_DIR=""; _LIB_RESOLVED=1
     start="$(to_posix "$start")"
     [[ -d "$start" ]] || start="$PWD"
     start="$(canon_dir "$start")" || { export CLAUDE_DIR PROJECT_DIR CHECKOUT_DIR; return 1; }
@@ -226,7 +225,7 @@ claude_resolve() {
         if [[ -d "${dir%/}/.claude" ]] && ! _is_global "${dir%/}/.claude"; then
             CLAUDE_DIR="${dir%/}/.claude"; break
         fi
-        parent="$(_parent "$dir")"
+        parent="${dir%/*}"; parent="${parent:-/}"
         [[ "$parent" == "$dir" ]] && break
         dir="$parent"
     done
@@ -236,7 +235,7 @@ claude_resolve() {
         if [[ -d "$fb" ]] && ! _is_global "$fb"; then CLAUDE_DIR="$(canon_dir "$fb")"; fi
     fi
     [[ -n "$CLAUDE_DIR" ]] || { export CLAUDE_DIR PROJECT_DIR CHECKOUT_DIR; return 1; }
-    PROJECT_DIR="$(_parent "$CLAUDE_DIR")"
+    PROJECT_DIR="${CLAUDE_DIR%/*}"; PROJECT_DIR="${PROJECT_DIR:-/}"
     export CLAUDE_DIR PROJECT_DIR CHECKOUT_DIR
     return 0
 }
@@ -250,7 +249,7 @@ _lite_below_family() {
     local d="$1" p
     _lite_family || return 0
     while [[ ! "$d" -ef "$CLAUDE_DIR" ]]; do
-        p="$(_parent "$d")"
+        p="${d%/}"; p="${p%/*}"; p="${p:-/}"
         [[ "$p" != "$d" ]] || return 1
         [[ "$p" -ef "$PROJECT_DIR" ]] && return 0
         d="$p"
@@ -356,7 +355,7 @@ worktrees_machine_root() {
 #                 inside .claude, or without SUB_REPOS
 #   TRACKER_REPO  the configured value; empty + SUB_REPOS + REPO -> REPO's origin as owner/repo
 load_conf() {
-    [[ -n "${CLAUDE_DIR:-}" ]] || claude_resolve "${1:-$PWD}" || true
+    [[ -n "${CLAUDE_DIR:-}" || -n "${_LIB_RESOLVED:-}" ]] || claude_resolve "${1:-$PWD}" || true
     PEOPLE="solo"; MACHINES="single"; SUB_REPOS=""; WORK_PER_REPO="no"
     ISSUES="required"; TRACKER_CLI="none"; TRACKER_REPO=""; TRACKER_FIRST="no"
     MERGE="local"; BRANCH_PATTERN="<n>-<slug>"; WORKTREES=""
@@ -364,7 +363,7 @@ load_conf() {
     TEST_CMD=""; BUILD_CMD=""; LINT_CMD=""; FMT_CMD=""
     DOCS_REPO_URL=""; DOCS_REPO_NAME=".claude"; DOCS_BRANCH="main"; HOST="github"
     NEEDS_RULING_LABEL="needs-ruling"; KIND_LABELS="bug enhancement task investigation"; LABELS_DERIVED="no"
-    PROJECT_NAME="$(_base "${PROJECT_DIR:-$PWD}")"
+    PROJECT_NAME="${PROJECT_DIR:-$PWD}"; PROJECT_NAME="${PROJECT_NAME%/}"; PROJECT_NAME="${PROJECT_NAME##*/}"
     MANAGED="no"
     local keys=" PEOPLE MACHINES SUB_REPOS WORK_PER_REPO ISSUES TRACKER_CLI TRACKER_REPO TRACKER_FIRST MERGE
         BRANCH_PATTERN WORKTREES BLOCK_MAIN PUSH_WARN TEST_CMD BUILD_CMD LINT_CMD FMT_CMD DOCS_REPO_URL
@@ -402,7 +401,7 @@ load_conf() {
 
     REPO=""
     if [[ -n "$SUB_REPOS" && -n "${CHECKOUT_DIR:-}" ]]; then
-        local r base; base="$(_base "$CHECKOUT_DIR")"
+        local r base="${CHECKOUT_DIR%/}"; base="${base##*/}"
         for r in $SUB_REPOS; do [[ "$r" == "$base" ]] && REPO="$r"; done
     fi
     if [[ -z "$TRACKER_REPO" && -n "$REPO" ]]; then
@@ -460,7 +459,7 @@ _owners_awk='
     $0 == "" { next }
 '
 resolve_owner() {
-    [[ -n "${CLAUDE_DIR:-}" ]] || claude_resolve "$PWD" || true
+    [[ -n "${CLAUDE_DIR:-}" || -n "${_LIB_RESOLVED:-}" ]] || claude_resolve "$PWD" || true
     [[ -n "${PEOPLE:-}" ]] || load_conf
 
     GIT_EMAIL="$(git -C "${PROJECT_DIR:-$PWD}" config user.email 2>/dev/null)" \

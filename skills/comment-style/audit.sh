@@ -374,11 +374,12 @@ comment_lines() {
         $0 ~ own_re { print NR, "own", $0; next }
         $0 ~ tail_re { print NR, "tail", $0 }' "$file"
 }
-# comments [all|prod|test]: comment lines as `n:text`, TEMPORARY markers excluded.
+# comments [all|prod|test]: comment lines as `n:text`, TEMPORARY markers excluded. The text is all
+# that follows the kind, not a field: a tab-indented line holds tabs of its own.
 comments() {
     comment_lines | grep -v 'TEMPORARY (' \
         | awk -F'\t' -v scope="${1:-all}" -v t="$tstart" '
-            scope == "all" || (scope == "test") == (t > 0 && $1 >= t) { print $1 ":" $3 }'
+            scope == "all" || (scope == "test") == (t > 0 && $1 >= t) { n = $1; sub(/^[^\t]*\t[^\t]*\t/, ""); print n ":" $0 }'
 }
 
 # The history kinds are read first: a line one of them names is not named a second time under the

@@ -79,9 +79,9 @@ for f in "$@"; do
         { sub(/\r$/, "") }
         NR == FNR { if ($0 ~ /test-lib\.sh|^[[:space:]]*(repo|proj|fixture_[A-Za-z0-9_]*)[[:space:]]*\(\)/) tmpl = 1; next }
         doc != "" { if ($0 ~ "^[[:space:]]*" doc "$") doc = ""; next }
-        # A here-string (<<<) opens no heredoc.
-        match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) {
-            doc = substr($0, RSTART, RLENGTH); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", doc)
+        # A here-string (<<<) opens no heredoc, and neither does a comment that names one.
+        !/^[[:space:]]*#/ && match($0, /(^|[^<])<<-?[[:space:]]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) {
+            doc = substr($0, RSTART, RLENGTH); sub(/^[^<]?<<-?[[:space:]]*["'"'"']?/, "", doc); docline = FNR
         }
         /^[[:space:]]*$/ { guarded = 0; bit = 0; owed = 0; reasons = 0; next }
         /^[[:space:]]*# guards[^:]*:[[:space:]]*$/ { hit(FNR, "`# guards:` with no reason after it"); guarded = 1; next }
@@ -128,7 +128,11 @@ for f in "$@"; do
             else seen[key] = FNR
         }
         oneline { builder = oneline = 0 }
-        END { if (unsectioned) printf "note: %s has %d check%s tagged bit and no section in %s\n", file, unsectioned, unsectioned == 1 ? "" : "s", ledger }' "$f" "$f")"
+        END {
+            # A `<<` that was no heredoc (a shift, one inside a string) has skipped every line after it.
+            if (doc != "") hit(docline, "`<<` opens a heredoc `" doc "` that never closes: the lines after it were not read")
+            if (unsectioned) printf "note: %s has %d check%s tagged bit and no section in %s\n", file, unsectioned, unsectioned == 1 ? "" : "s", ledger
+        }' "$f" "$f")"
     [[ -n "$found" ]] || continue
     printf '%s\n' "$found"
     hits=$((hits + $(grep -c '^audit: ' <<<"$found")))

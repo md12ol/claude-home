@@ -11,8 +11,9 @@
 # files and what .gitignore ignores); then commits only the named files on a `setup` branch, merges
 # it into the current branch with --no-ff and deletes it (`merged setup into <branch>: <sha> Set up
 # .claude`), then the .claude/ commit: everything when .claude/ was no repo yet, as above, else only
-# the files the set-up writes there (`committed <sha> Set up working docs: <n> files`). docs: that
-# .claude/ commit only, the code folder untouched.
+# the files the set-up writes there (`committed <sha> Set up working docs: <n> files`). Named files
+# with no change: `nothing to commit in <target>: the named files hold no change`, then the .claude/
+# commit alone. docs: that .claude/ commit only, the code folder untouched.
 # `STOP: <reason>` (exit 1) before any change: git user.name or user.email unset, a code repo that
 # tracks files in .claude/ (unless NEST=yes), a .gitignore without a `.claude/` line of its own
 # (new, docs, and retrofit with no git yet), `new` on a folder that is
@@ -52,7 +53,8 @@ docs() {
 }
 
 # A .claude/ the code repo tracks would move into a nested repo and new files there go unseen.
-if [[ "${NEST:-}" != yes ]] && git -C "$t" ls-files -- .claude 2>/dev/null | grep -q .; then
+# grep -c reads to the end: a grep -q exit would fail the pipeline under pipefail by git's SIGPIPE.
+if [[ "${NEST:-}" != yes && "$(git -C "$t" ls-files -- .claude 2>/dev/null | grep -c .)" != 0 ]]; then
     echo "STOP: the code repo tracks files in $tp/.claude: a .claude/ repo of its own would take them and its ignore line hide new ones; keep .claude/ in the code repo, or run again with NEST=yes on the user's explicit choice"; exit 1
 fi
 [[ "$mode" != docs ]] || { ignores_docs; docs; exit 0; }
@@ -83,6 +85,10 @@ git -C "$t" diff --cached --quiet || { echo "STOP: $tp has staged changes: they 
 base="$(git -C "$t" symbolic-ref --quiet --short HEAD)" || { echo "STOP: $tp has no branch checked out"; exit 1; }
 git -C "$t" rev-parse --verify --quiet HEAD >/dev/null || { echo "STOP: $tp has no commit yet on $base: commit its files first, then run this again"; exit 1; }
 ! git -C "$t" rev-parse --verify --quiet refs/heads/setup >/dev/null || { echo "STOP: $tp already has a setup branch: merge or delete it, then run this again"; exit 1; }
+# git status prints nothing for a mistyped name or a path outside the repo as well: only tracked files count as unchanged.
+if [[ -z "$(git -C "$t" status --porcelain -- "$@" 2>/dev/null)" ]] && git -C "$t" ls-files --error-unmatch -- "$@" >/dev/null 2>&1; then
+    echo "nothing to commit in $tp: the named files hold no change"; docs; exit 0
+fi
 git -C "$t" switch -q -c setup || { echo "STOP: could not create the setup branch"; exit 1; }
 if ! git -C "$t" add -- "$@" || ! git -C "$t" commit -q -m "Set up .claude"; then
     git -C "$t" reset -q; git -C "$t" switch -q "$base"; git -C "$t" branch -q -D setup

@@ -108,10 +108,14 @@ TITLE='Old trap' BIT_WHEN=b WHAT=w FIXED_BY='abc1234 (2026-10-20)' SLUG=old-trap
 check "retire: reports the file and diffstat, fills the template, moves the entry, keeps template and CRLF" "retired to $PP/.claude/work/traps_retired.md|1|### Old trap|- **Bit when:** b|- **What happened:** w|- **Fixed by:** abc1234 (2026-10-20)||*Retired $today - Test - old-trap.*|0|1|$(wc -l < "$T" | tr -d ' ')" "$(head -n1 <<<"$out")|$(has '^ work/traps\.md +\| +[0-9]+ -+$' "$out")|$(sed -n '/^### Old trap/,$p' "$P/.claude/work/traps_retired.md" | paste -sd'|')|$(has '^### Old trap' "$(cat "$T")")|$(has '^### <the mistake it prevents>' "$(tr -d '\r' < "$T")")|$(crs "$T")"
 printf "$bold" > "$T"
 rm "$P/.claude/work/traps_retired.md"
+# With both repos set aside .claude/ is in no git repo, where the closing diffstat fails.
+mv "$P/.git" "$P/.git.off" && mv "$P/.claude/.git" "$P/.claude/.git.off"
 TITLE='Old trap' BIT_WHEN=b WHAT=w FIXED_BY='PR #7' SLUG=old-trap capture trap retire
+mv "$P/.git.off" "$P/.git" && mv "$P/.claude/.git.off" "$P/.claude/.git"
 # guards: the entry removed from traps.md but written nowhere, here where no traps_retired.md exists
-# yet (safety)
-check "retire: with no traps_retired.md one is made, and the entry moves as written plus Fixed by" "retired to $PP/.claude/work/traps_retired.md (created)|### Old trap|- **Bites when:** x|- **Do this instead:** y|- **Why:** z|- **Added:** 2026-10-01 - old-trap|- **Fixed by:** PR #7; retired $today - Test.|0" "$(head -n1 <<<"$out")|$(sed -n '/^### Old trap/,$p' "$P/.claude/work/traps_retired.md" | paste -sd'|')|$(has '^### Old trap' "$(cat "$T")")"
+# yet (safety); or a retire that worked exiting non-zero where .claude/ is no git repo, so the
+# session runs it again (contract: trap/SKILL.md step 4 takes a failed call as not retired)
+check "retire: with no traps_retired.md one is made, and the entry moves as written plus Fixed by" "retired to $PP/.claude/work/traps_retired.md (created)|### Old trap|- **Bites when:** x|- **Do this instead:** y|- **Why:** z|- **Added:** 2026-10-01 - old-trap|- **Fixed by:** PR #7; retired $today - Test.|0|0" "$(head -n1 <<<"$out")|$(sed -n '/^### Old trap/,$p' "$P/.claude/work/traps_retired.md" | paste -sd'|')|$(has '^### Old trap' "$(cat "$T")")|$rc"
 tb="$(cat "$T")"; git -C "$CFG" add -A && git -C "$CFG" commit -q -m "global one"
 SCOPE=global TITLE='Global one C:\tmp' capture trap retire CLAUDE_CONFIG_DIR="$CFG"
 # guards: SCOPE=global retiring from the project file, missing an entry of the private file, or
@@ -179,10 +183,12 @@ check "append: a family root is NOT APPENDED, exit 1, still no work/" "NOT APPEN
 # --- labels.sh runs no child process (PATH emptied), so a loaded machine cannot drop a label
 printf '# Traps\n\n### First trap\n- Bites when: x\n- Instead: y\n- Why: z\n- Added: 2026-10-01\n' > "$TMP/plain.md"
 printf '# Traps\r\n\r\n### <t>\r\n- **Bites when:**\r\n- **Do this instead:**\r\n- **Why:**\r\n- **Added:** <YYYY-MM-DD> - <slug>\r\n' > "$TMP/bold.md"
+printf '# Traps\n' > "$TMP/bare.md"
 # lb <people> <file> <scope>...: entry_labels for each triple in one process, the results joined by " / "
 lb() { PATH=/nonexistent "$BASH" -c '. "$1"; shift; r=""; while (($# >= 3)); do PEOPLE="$1"; entry_labels "$2" "$3"; r+="${r:+ / }$L_BITES|$L_INSTEAD|$L_WHY|$L_ADDED|$L_SLUG"; shift 3; done; echo "$r"' _ "$ROOT_DIR/skills/trap/labels.sh" "$@" 2>&1; }
 # guards: labels.sh forking a child, which a loaded Windows machine loses, leaving a label empty; or
-# the slug rule for a template, the global file or PEOPLE=shared (bit | platform: a child process lost on a loaded Windows machine)
-check "labels: plain, bold CRLF template, global, shared; no child process" "- Bites when:|- Instead:|- Why:|- Added:|no / - **Bites when:**|- **Do this instead:**|- **Why:**|- **Added:**|yes / - Bites when:|- Instead:|- Why:|- Added:|yes / - Bites when:|- Instead:|- Why:|- Added:|yes" "$(lb solo "$TMP/plain.md" project solo "$TMP/bold.md" project solo "$TMP/bold.md" global shared "$TMP/plain.md" project)"
+# the slug rule for a template, the global file or PEOPLE=shared; or a file holding only its title,
+# as /start's set-up writes it, giving entries with no labels (bit | platform: a child process lost on a loaded Windows machine)
+check "labels: plain, bold CRLF template, global, shared; no child process" "- Bites when:|- Instead:|- Why:|- Added:|no / - **Bites when:**|- **Do this instead:**|- **Why:**|- **Added:**|yes / - Bites when:|- Instead:|- Why:|- Added:|yes / - Bites when:|- Instead:|- Why:|- Added:|yes / - Bites when:|- Instead:|- Why:|- Added:|no" "$(lb solo "$TMP/plain.md" project solo "$TMP/bold.md" project solo "$TMP/bold.md" global shared "$TMP/plain.md" project solo "$TMP/bare.md" project)"
 
 summary

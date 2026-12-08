@@ -34,8 +34,10 @@ fi
 
 bad=""
 for f in settings.json private/settings.json; do
-    if git diff --cached --name-only | grep -qxF "$f"; then
-        if git show ":$f" | grep -qE '"(allow|additionalDirectories)"[[:space:]]*:'; then
+    # Neither test pipes into grep -q: under pipefail its early exit makes git's SIGPIPE a failure,
+    # and the refusal would be skipped.
+    if ! git diff --cached --quiet -- "$f"; then
+        if [[ "$(git show ":$f" 2>/dev/null | grep -cE '"(allow|additionalDirectories)"[[:space:]]*:')" != 0 ]]; then
             bad+="  $f carries permissions.allow or permissions.additionalDirectories (machine-specific; delete them)"$'\n'
         fi
     fi
@@ -43,9 +45,9 @@ done
 while IFS= read -r path; do
     case "$path" in
         skills/synced/*|.credentials.json|settings.local.json|*/__pycache__/*|*.pyc)
-            bad+="  $path"$'\n' ;;
+            bad+="  $path must never be tracked"$'\n' ;;
     esac
-done <<<"$(git diff --cached --name-only)"
+done <<<"$(git diff --cached --name-only --diff-filter=ACMR)"
 hits="$(ascii_hits --cached)"
 [[ -z "$hits" ]] || bad+="  non-ASCII separators (write \" - \", \":\" or \"...\"):"$'\n'"$(sed 's/^/    /' <<<"$hits")"$'\n'
 # A CR byte in a skill or hook splits a snippet line when the file is read as text, and breaks a
@@ -61,7 +63,7 @@ crs="$( {
     done
     LC_ALL=C git grep --cached -I -l -P '\r' "${crspec[@]}" 2>/dev/null
 } | sort -u)"
-[[ -z "$crs" ]] || bad+="  CR bytes (write \\\\r, and save the file as LF):"$'\n'"$(sed 's/^/    /' <<<"$crs")"$'\n'
+[[ -z "$crs" ]] || bad+="  CR bytes (write \\r, and save the file as LF):"$'\n'"$(sed 's/^/    /' <<<"$crs")"$'\n'
 # An added comment line that tells history is refused; the audit's other kinds stay advice. A tree
 # without the comment-style skill has no such check. The audit is sourced in the subshell, which
 # spares the commit one process. Only its own refusal line refuses: an audit that fails any other

@@ -10,7 +10,8 @@
 # an "ask" decision under PUSH_WARN=ask, or under PUSH_WARN=notice the NOTICE as `additionalContext`
 # (which Claude Code puts in the model's context; a hook's stderr on exit 0 reaches only the debug log)
 # and as `systemMessage` (shown to the user). No interpreter to parse the payload: allowed (fails open);
-# an interpreter whose parse fails: an "ask" decision.
+# an interpreter whose parse fails: an "ask" decision. In a subagent's call (agent_id in the payload)
+# each "ask" is a "deny" instead, its reason the ask's plus a hint line (for a delete: scratch.sh).
 #
 # Each segment of the command (split on && || ; | & newlines, parentheses and backticks, outside
 # quotes) is judged on its own, so an allowed `git status` never carries a `git push --force` past the
@@ -31,14 +32,17 @@ B='(^|[^[:alnum:]_./-])'
 # runs git is also matched in its canonical form (`git <sub> <args>`, see git_words), so this prefix
 # only matters where git is not the segment's command word (`xargs git -C x push -f`).
 G="${B}git(\.exe)?([[:space:]]+(-[Cc][[:space:]]+[^[:space:]]+|--(git-dir|work-tree|namespace|config-env|super-prefix|attr-source)[[:space:]]+[^[:space:]]+|-[-A-Za-z]+(=[^[:space:]]*)?))*[[:space:]]+"
+# The options a package tool takes before `publish`: one of those whose next word is its value (a
+# workspace, a folder), or any other on its own.
+PUBOPT='([[:space:]]+((-w|--workspace|-F|--filter|--prefix|-C|--cwd|--dir|--directory|--project|--manifest-path)[[:space:]]+[^[:space:]]+|-[^[:space:]]+))*'
 # A clean with -n or --dry-run deletes nothing, whatever else it is given; a word after `--` is a path.
 ALLOW=("${G}(status|log|diff|show|remote|push[[:space:]]+--dry-run)"
        "${G}clean([[:space:]]+([^-[:space:]][^[:space:]]*|-[^-[:space:]][^[:space:]]*|--[^[:space:]]+))*[[:space:]]+(-[[:alpha:]]*n[[:alpha:]]*|--dry-run)([[:space:]]|$)"
-       "${B}(cargo|npm|pnpm|poetry|uv)[[:space:]]+publish[[:space:]]+--dry-run")
+       "${B}(cargo|npm|pnpm|poetry|uv)${PUBOPT}[[:space:]]+publish[[:space:]]+--dry-run")
 BLOCK=("${G}push.*(--force|--force-with-lease|[[:space:]]-[[:alnum:]]*f[[:alnum:]]*([[:space:]]|$)|[[:space:]]\+[^[:space:]]+)"
        "${G}reset([[:space:]]+[^[:space:]]+)*[[:space:]]+--hard"
        "${G}clean([[:space:]]+[^[:space:]]+)*[[:space:]]+(-[[:alpha:]]*f|--force)"
-       "${B}(cargo|npm|pnpm|yarn|poetry|uv)[[:space:]]+publish"
+       "${B}(cargo|npm|pnpm|yarn|poetry|uv)${PUBOPT}[[:space:]]+publish"
        "${B}gem[[:space:]]+push"
        "${B}twine[[:space:]]+upload")
 WARN=("${G}push([^[:alnum:]_-]|$)")
@@ -77,7 +81,7 @@ BUILT_CHARS="*[\$\\\\\'\"\`]*"
 # The fast path's view of the same: in the lower-cased payload, one of these tools, its options (git's
 # -c, and those built_word skips a value after, may take a word), then a word opening with `$` or a
 # backquote, quoted or not.
-BUILT_RE="(^|[^[:alnum:]_.-])(git|${BUILT_TOOLS// /|})(\\.exe)?([[:space:]]+((-c|-r|--repo|--prefix|--manifest-path|--cwd|--dir|--directory|--project)[[:space:]]+[^[:space:]]+|-([^c[:space:]][^[:space:]]*|c[^[:space:]]+)?))*[[:space:]]+[\\\\\"']*[\$\`]"
+BUILT_RE="(^|[^[:alnum:]_.-])(git|${BUILT_TOOLS// /|})(\\.exe)?([[:space:]]+((-c|-r|--repo|--prefix|--manifest-path|--cwd|--dir|--directory|--project|-f|--filter|-w|--workspace)[[:space:]]+[^[:space:]]+|-([^c[:space:]][^[:space:]]*|c[^[:space:]]+)?))*[[:space:]]+[\\\\\"']*[\$\`]"
 
 # --- fast path: a command in which no rule's required word appears is allowed before Python starts
 # (about half a second a call on Windows). Every form a rule is matched against is the command with
@@ -155,16 +159,31 @@ conf_walk() {
     return 0
 }
 
+IDLE_FIELD='"(description|cwd|transcript_path|session_id|permission_mode|hook_event_name|tool_use_id|agent_id|agent_type)"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"'
 fast_allow() {
-    local p="${PAYLOAD,,}" q words="" re cwd conf line kind w seen=""
+    local p="${PAYLOAD,,}" q words="" re cwd conf line kind w seen="" f forms
     [[ "$PAYLOAD" =~ \\u00[4-7] ]] && return 1        # an escaped letter could spell a word
-    [[ "$PAYLOAD" == *"\$'"* || "$PAYLOAD" == *"\${"* || "$p" =~ $BUILT_RE ]] && return 1
+    # The fields that never run are dropped: a rule word in a description or a folder name would send
+    # every harmless command through the parser. An unescaped quote in JSON only delimits a string, so
+    # a match is a real key and its whole value, never text inside the command.
+    while [[ "$p" =~ $IDLE_FIELD ]]; do p="${p/"${BASH_REMATCH[0]}"/}"; done
+    # A backslash-newline joins the halves of a word where the shell reads it as a continuation, and
+    # is a line break where it does not (a PowerShell path ending in \, bash after an escaped
+    # backslash), so the payload is judged both ways.
+    forms=("$p"); q="${p//[\\][\\][\\]n/}"; [[ "$q" == "$p" ]] || forms+=("$q")
+    [[ "$PAYLOAD" == *"\$'"* || "$PAYLOAD" == *"\${"* ]] && return 1
     [[ -z "${GIT_DIR:-}${GIT_COMMON_DIR:-}${GIT_WORK_TREE:-}" ]] || return 1
+    for f in "${forms[@]}"; do
+        # A tool that opens a line stands behind the n of the escaped line break, which is no word
+        # boundary, so a built word is also looked for with those escapes made blanks.
+        q="${f//[\\][\\]/}"; q="${q//[\\][nrt]/ }"
+        [[ "$f" =~ $BUILT_RE || "$q" =~ $BUILT_RE ]] && return 1
+        q="${q//[\'\"\\\`]/}"
+        [[ "$q" =~ $RM_FAST && "$q" =~ $RM_FLAG ]] && return 1
+        [[ "$q" == *"]::delete"* || "$q" == *" -delete"* ]] && return 1
+    done
     # A rule built on G needs only the words after it: scanning G six times would cost more than the
     # rest of this path together.
-    q="${p//[\\][\\]/}"; q="${q//[\\][nrt]/ }"; q="${q//[\'\"\\\`]/}"
-    [[ "$q" =~ $RM_FAST && "$q" =~ $RM_FLAG ]] && return 1
-    [[ "$q" == *"]::delete"* || "$q" == *" -delete"* ]] && return 1
     for re in "${BLOCK[@]}" "${WARN[@]}" "${ASK[@]}"; do
         req_words "${re#"$G"}" || req_words "$re" || return 1
         words+=" $REQ"
@@ -188,8 +207,10 @@ fast_allow() {
             words+=" $REQ"
         done < "$conf"
     done
-    p="${p//[\'\"\\\`]/}"
-    for w in $words; do [[ "$p" == *"$w"* ]] && return 1; done
+    for f in "${forms[@]}"; do
+        f="${f//[\'\"\\\`]/}"
+        for w in $words; do [[ "$f" == *"$w"* ]] && return 1; done
+    done
     return 0
 }
 fast_allow && exit 0
@@ -198,14 +219,34 @@ fast_allow && exit 0
 _here="${BASH_SOURCE[0]%/*}"; [[ "$_here" == "${BASH_SOURCE[0]}" ]] && _here=.
 . "$_here/lib.sh"
 
+# A subagent's call carries a non-empty agent_id. There an ask is refused instead (the deny form, whose
+# reason reaches the model), with a hint the agent can act on: in a multi-agent run each ask lands on
+# the user, mostly for a delete in the agent's own scratch folder that scratch.sh does unasked.
+# A key spelled with unescaped quotes is a real key, never text inside the command.
+DECISION=ask
+[[ "$PAYLOAD" =~ \"agent_id\"[[:space:]]*:[[:space:]]*\"([^\"\\]|\\.)+\" ]] && DECISION=deny
+ASK_HINT="Refused, not asked, since an agent runs this: it needs the user. Do not do it another way; report it in your result."
+# scratch_sh: the scratch.sh beside this hook's own skills folder, spelled the Windows way there, as
+# the file tools and Git Bash both read it; fails where a hooks folder was copied without it.
+scratch_sh() {
+    local h
+    h="$(phys_dir "$_here")" || return 1
+    h="${h%/*}/skills/scratch.sh"
+    [[ -f "$h" ]] || return 1
+    if is_windows && [[ "$h" =~ ^/([A-Za-z])(/.*)$ ]]; then h="${BASH_REMATCH[1]^^}:${BASH_REMATCH[2]}"; fi
+    printf '%s\n' "$h"
+}
+
 # Line 1: the payload's cwd. Then one line per segment, its words joined by \x1f. shlex keeps quoted
 # words whole; a command it cannot parse (an unbalanced quote in a heredoc) falls back to a plain split.
 # The parse doubles as the interpreter probe: one Python start instead of two (each about a
 # second for the Windows Store alias). No interpreter: allowed. An interpreter that fails the parse: ask.
+# The parser goes to the interpreter on stdin, a NUL between it and the payload, and BOOT hands it the
+# payload as RAW: Windows starts no process whose command line is over 32,767 characters.
 PARSER='
-import base64, json, re, shlex, sys
+import base64, json, re, shlex
 try:
-    d = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+    d = json.loads(RAW.decode("utf-8", "replace"))
 except Exception:
     d = {}
 if not isinstance(d, dict):
@@ -262,6 +303,8 @@ EVALS = {"eval", "iex", "invoke-expression"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "source", ".", "bash.exe", "sh.exe"} | EVALS
 WRAPPERS = {"sudo", "command", "env", "exec", "time", "nohup", "!", "{", "do", "then", "else", "elif", "if", "while", "until"}
 HD = re.compile(r"<<(-?)[ \t]*(?:\x27([^\x27\n]*)\x27|\"([^\"\n]*)\"|\\?([A-Za-z_][A-Za-z0-9_.-]*))")
+# A (( still open where a << stands makes it a left shift (`$((1 << n))`), which opens no heredoc.
+ARITH = re.compile(r"\(\((?:(?!\)\)).)*$")
 def first_word(c):
     for w in c.split():
         if w in WRAPPERS or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w):
@@ -273,7 +316,11 @@ def first_word(c):
 # Only the options before the script count: `bash run.sh -c x` hands -c to run.sh. Redirections
 # (`2>/dev/null`) are stepped over, since the shell removes them before it reads its arguments.
 SCRIPT_SHELLS = SHELLS - EVALS - {"source", "."}
-OPT_ARG = {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
+OPT_ARG = {"-o", "+o", "-O", "+O", "--rcfile", "--init-file", "-rcfile", "-init-file"}
+# bash takes its long options behind one dash too, where their letters are no cluster of short ones.
+# In a cluster (`-euo pipefail`) an o or O takes the next word as its value.
+LONG1 = {"-login", "-noprofile", "-norc", "-posix", "-noediting", "-restricted", "-verbose", "-version", "-debugger",
+         "-help", "-pretty-print", "-dump-strings", "-dump-po-strings", "-rcfile", "-init-file"}
 REDIR = re.compile(r"^[<>&]+$")
 def shell_form(s):
     i = 0
@@ -292,33 +339,51 @@ def shell_form(s):
             i += 1; break
         if w[:1] not in "-+":
             break
-        if not w.startswith("--"):
+        short = not w.startswith("--") and w not in LONG1
+        if short:
             if "c" in w[1:]:
                 form = "code"
             if "s" in w[1:]:
                 form = "stdin"
-        i += 2 if w in OPT_ARG else 1
+        i += 2 if w in OPT_ARG or (short and re.search("[oO]", w[1:])) else 1
     if form == "stdin" or i >= len(s):
         return None
     return (form, i)
 # A shell given a script file runs that file, and its stdin (a heredoc, a pipe) is input for the
 # script, not commands: `bash list.sh <<EOF` hands the body to list.sh. A word list that cannot be
 # split counts as a shell reading stdin.
+def sh_words(c):
+    lx = shlex.shlex(c, posix=True, punctuation_chars="<>&|;()")
+    lx.whitespace_split = True
+    lx.commenters = ""
+    return list(lx)
 def runs_script(c):
     try:
-        lx = shlex.shlex(c, posix=True, punctuation_chars="<>&|;()")
-        lx.whitespace_split = True
-        lx.commenters = ""
-        f = shell_form(list(lx))
+        f = shell_form(sh_words(c))
     except ValueError:
         return False
     return bool(f) and f[0] == "script"
+# stdin_shell(c): the command c runs its stdin: a shell or evaluator as the command word, or a shell
+# behind a prefix word (`timeout 9 bash`), unless it is given a script. The prefixed shell is a parsed
+# word of its own, so prose in a quoted argument that names one does not count, nor a redirect target.
+def stdin_shell(c):
+    if first_word(c) in SHELLS:
+        return not runs_script(c)
+    try:
+        ws = sh_words(c)
+    except ValueError:
+        return False
+    for k in range(1, len(ws)):
+        if re.split(r"[/\\]", ws[k])[-1].lower() in SCRIPT_SHELLS and not REDIR.match(ws[k - 1]):
+            f = shell_form(ws[k:])
+            return not (f and f[0] == "script")
+    return False
 def feeds_shell(line, pos):
     right = re.split(r"&&|\|\||;", line[pos:])[0]
     # Split the left side with and without "(", so a "$(...)" argument does not hide the command word.
     for sep in (r"&&|\|\||;|(?<![|&>])&(?!&)|\(", r"&&|\|\||;|(?<![|&>])&(?!&)"):
         left = re.split(sep, line[:pos])[-1]
-        if any(first_word(c) in SHELLS and not runs_script(c) for c in re.split(r"(?<!\|)\|(?!\|)", left + right)):
+        if any(stdin_shell(c) for c in re.split(r"(?<!\|)\|(?!\|)", left + right)):
             return True
     return False
 # cmd_word(words): first_word read from the parsed words, where a quoted assignment value is one word.
@@ -359,7 +424,7 @@ def strip_heredocs(cmd):
             if c == "#" and (j == 0 or line[j - 1] in " \t;&|("):
                 break
             if line.startswith("<<", j) and not line.startswith("<<<", j):
-                m = HD.match(line, j)
+                m = None if ARITH.search(line[:j]) else HD.match(line, j)
                 if m:
                     term = next(g for g in m.groups()[1:] if g is not None)
                     expands = m.group(4) is not None and "\\" not in m.group(0)
@@ -487,7 +552,8 @@ def flat(s):
 BUILT_TOOLS = {"git", "gh", "cargo", "npm", "pnpm", "yarn", "uv", "poetry", "gem", "twine"}
 # The options of these tools that take the next word as their value, which is not the subcommand.
 TOOL_OPT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source",
-                "-R", "--repo", "--prefix", "--manifest-path", "--cwd", "--dir", "--directory", "--project"}
+                "-R", "--repo", "--prefix", "--manifest-path", "--cwd", "--dir", "--directory", "--project",
+                "-F", "--filter", "-w", "--workspace"}
 def wants_sub(cur):
     i = 0
     while i < len(cur) and (cur[i] in WRAPPERS or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", cur[i])):
@@ -503,6 +569,9 @@ def wants_sub(cur):
         else:
             return False
     return True
+# A cd inside ( ), $( ) or a string another shell runs ends with it. Each end is a segment of its own
+# that holds no command: the shell side keeps the dir from OPEN and returns to it at CLOSE.
+OPEN, CLOSE = ["\x1c("], ["\x1c)"]
 def segment(cmd):
     cmd = mark_single(join_lines(unmark(cmd)))
     segs, cur = [], []
@@ -516,6 +585,7 @@ def segment(cmd):
                 if "`" in t and wants_sub(cur):
                     cur.append("`")
                 segs.append(cur); cur = []
+                segs += [OPEN if ch == "(" else CLOSE for ch in t if ch in "()"]
             else:
                 cur.append(t)
         segs.append(cur)
@@ -565,26 +635,42 @@ def wrapped(s):
     if j >= len(rest) or rest[j] == "-" or fw.startswith("pwsh"):
         return None
     return ps_to_sh(" ".join(rest[j:])), True
+# as_shell(words): a shell behind a prefix word (`timeout 30 bash -c ...`, `xargs sh -c ...`, `find
+# -exec sh -c ...`) runs its string all the same: the segment from that shell on, else the segment as
+# it is. Behind a prefix only a shell given a string counts, so `which bash` unseals no quoted text.
+RUNNERS = SCRIPT_SHELLS | PS_WORDS | {"cmd", "cmd.exe"}
+def as_shell(s):
+    if not s or cmd_word(s) in SHELLS or wrapped(s):
+        return s
+    for k in range(1, len(s)):
+        if re.split(r"[/\\]", s[k])[-1].lower() in RUNNERS:
+            t = s[k:]
+            if (shell_form(t) or ("",))[0] == "code" or wrapped(t):
+                return t
+    return s
 # The string a shell runs (`bash -c '...'`, `eval ...`, `pwsh -c ...`) is a command of its own: its
 # segments are added so the git checks (BLOCK_MAIN, push_to_main) see a `git push origin HEAD` inside
 # it too. Each segment carries whether PowerShell runs it, which decides how rm reads its options.
 def expand(segs, ps, depth=0):
     out = []
     for s in segs:
+        if ps and s in (OPEN, CLOSE):    # PowerShell runs ( ) in the session itself, so a cd there stays
+            continue
         out.append((ps, s))
         if not s or depth > 3:
             continue
+        s = as_shell(s)
         fw = cmd_word(s)
         if fw in EVALS:
             out += expand(segment(" ".join(s[1:])), fw != "eval", depth + 1)
         elif fw in SHELLS:
             form = shell_form(s)
             if form and form[0] == "code":
-                out += expand(segment(s[form[1]]), False, depth + 1)
+                out += [(False, OPEN)] + expand(segment(s[form[1]]), False, depth + 1) + [(False, CLOSE)]
         else:
             w = wrapped(s)
             if w:
-                out += expand(segment(w[0]), w[1], depth + 1)
+                out += [(False, OPEN)] + expand(segment(w[0]), w[1], depth + 1) + [(False, CLOSE)]
     return out
 # A variable set to a literal path by an assignment that always runs before the steps after it names
 # that path in those steps, so `S=/tmp/x; rm -rf "$S/t"` is judged as `rm -rf /tmp/x/t`. Such an
@@ -662,6 +748,7 @@ def top_statements(c):
     out.append((c[start:], before, "", start, n))
     return out
 def runs_string(s):
+    s = as_shell(s)
     w = cmd_word(s)
     return w in EVALS or w in ("source", ".") or bool(wrapped(s)) or (w in SHELLS and (shell_form(s) or ("",))[0] != "script")
 def bound_value(v, binds):
@@ -712,13 +799,13 @@ top = segment(cmd)
 # skipped: one && chain with no subshell, pipe, substitution or shell running a string. A mktemp or
 # cygpath substitution changes no dir, so it does not count.
 CHAIN = d.get("tool_name") != "PowerShell" and not re.search(r";|\||(?<![&>])&(?![&>])|\n|[()`]", re.sub(SUBST, "", cmd.strip())) \
-    and not any(s and (cmd_word(s) in SHELLS or wrapped(s)) for s in top)
+    and not any(cmd_word(s) in SHELLS or wrapped(s) for s in map(as_shell, top) if s)
 segs = expand(segment(bind_text(cmd, top)), d.get("tool_name") == "PowerShell")
 # A quoted word with spaces ("git reset --hard" as an argument of echo, printf or commit -m) is data:
 # its spaces become \x1e so no pattern reads it as a command, unless a shell or evaluator anywhere in
 # the command could run it (bash -c, a pipe into sh, eval, pwsh -c), in which case every word is
 # scanned. A shell given a script file runs only that file, so it unseals nothing.
-shelly = any((cmd_word(s) in SHELLS and (shell_form(s) or ("",))[0] != "script") or wrapped(s) for _, s in segs if s)
+shelly = any((cmd_word(s) in SHELLS and (shell_form(s) or ("",))[0] != "script") or wrapped(s) for s in (as_shell(x) for _, x in segs if x))
 def word(t):
     live = "$(" in t or "`" in t    # a substitution inside double quotes runs; marked ones do not
     t = flat(t)
@@ -755,6 +842,7 @@ for ps, s in segs:
         line = "\x1f".join(word(t) for t in s)
     print(("\x1d" if ps else "") + line)
 '
+BOOT='import sys; SRC, RAW = sys.stdin.buffer.read().split(bytes(1), 1); exec(compile(SRC.decode("utf-8"), "parser", "exec"))'
 # The interpreter's own path is cached and tried first: `py` starts python.exe as a second process
 # on each call. A cached path that is gone or fails is replaced by the next one that works.
 # PYTHONIOENCODING: printed in a Windows code page, an arrow or a CJK character would crash the parse.
@@ -763,14 +851,15 @@ PY_CACHE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.hook_python"
 [[ -f "$PY_CACHE" ]] && { IFS= read -r cached < "$PY_CACHE"; [[ -x "$cached" ]] || cached=""; }
 cands="python3 python py"; is_windows && cands="py python3 python"
 for PY in ${cached:+"$cached"} $cands; do
-    if parsed="$(printf '%s' "$PAYLOAD" | PYTHONIOENCODING=utf-8 "$PY" -c "$PARSER" 2>/dev/null)"; then parsed_ok=1; break; fi
+    if parsed="$(printf '%s\0%s' "$PARSER" "$PAYLOAD" | PYTHONIOENCODING=utf-8 "$PY" -c "$BOOT" 2>/dev/null)"; then parsed_ok=1; break; fi
     parsed=""
     # An interpreter that starts but fails the parse met a command the parser cannot read: asked below.
     "$PY" -c 'import sys' >/dev/null 2>&1 && { crashed=1; break; }
 done
 if [[ -z "$parsed_ok" && -n "$crashed" ]]; then
     why="the command guard's parser failed on this command, so the guard could not judge it"
-    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"ASK: %s"}}\n' "$why"
+    [[ "$DECISION" == deny ]] && why+="\\n$ASK_HINT"
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"ASK: %s"}}\n' "$DECISION" "$why"
     exit 0
 fi
 if [[ -n "$parsed" && "$PY" != "$cached" && -d "${PY_CACHE%/*}" ]]; then
@@ -810,11 +899,14 @@ if [[ -n "$CONF" && -f "$CONF" ]]; then
     done <<<"$conf_lines"
 fi
 # Both test every form of the segment in FORMS: as written and, when it runs git, its canonical form.
+# An ALLOW rule reads BARE instead, the forms cut at a trailing comment: the split keeps a comment's
+# words in the segment, and an allowed command named there would lift every rule on what runs.
 conf_rule() {  # conf_rule: sets RULE to the kind of the first commands.conf rule that matches
-    local i f
+    local i j f
     RULE=""
     for i in "${!CONF_RE[@]}"; do
-        for f in "${FORMS[@]}"; do
+        for j in "${!FORMS[@]}"; do
+            f="${FORMS[j]}"; [[ "${CONF_KIND[i]}" == ALLOW ]] && f="${BARE[j]}"
             [[ "$f" =~ ${CONF_RE[i]} ]] && { RULE="${CONF_KIND[i]}"; return 0; }
         done
     done
@@ -828,6 +920,7 @@ matches() {  # matches <pattern>...
     done
     return 1
 }
+allowed() { local FORMS=("${BARE[@]}"); matches "${ALLOW[@]}"; }
 
 # abs_path <path>: off Windows to_posix leaves C:\x as C:/x, which joined to a temp cwd would pass as
 # a throwaway repo.
@@ -886,7 +979,14 @@ code_repo_top() {
     echo "$top"
 }
 current_branch() { git -C "$1" symbolic-ref --short -q HEAD 2>/dev/null; }
-is_main() { [[ "$1" == main || "$1" == master ]]; }
+# is_main <branch> <repo dir>: <branch> is main, master, or the branch the repo's origin/HEAD names,
+# which is the one the skills merge into as main.
+is_main() {
+    local m
+    [[ "$1" == main || "$1" == master ]] && return 0
+    [[ -n "$1" ]] && m="$(git -C "$2" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)" || return 1
+    [[ "$1" == "${m#origin/}" ]]
+}
 
 commit_on_main() {  # commit_on_main <repo dir>
     local gitdir
@@ -894,21 +994,35 @@ commit_on_main() {  # commit_on_main <repo dir>
     git -C "$1" rev-parse -q --verify HEAD >/dev/null 2>&1 || return 1      # initial commit
     gitdir="$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)"
     [[ -f "$(to_posix "$gitdir")/MERGE_HEAD" ]] && return 1                 # concluding a merge
-    is_main "$(current_branch "$1")"
+    is_main "$(current_branch "$1")" "$1"
+}
+
+# no_redirs <words...>: sets ARGS to the words that are no part of a redirection or of a trailing
+# comment. The split leaves both as words of the segment: `2>&1` arrives as `2`, `>&`, `1`; the plain
+# split keeps it one word. A lone # opens a comment. A longer word that opens with # may be one, or a
+# quoted argument ('#x' arrives without its quotes), so UNCUT is set to the words read the other way.
+no_redirs() {
+    local w=("$@") i a cut=""
+    ARGS=(); UNCUT=()
+    for (( i = 0; i < ${#w[@]}; i++ )); do
+        a="${w[i]}"
+        [[ "$a" == '#' ]] && break
+        [[ "$a" == '#'* ]] && cut=1
+        if [[ "$a" =~ ^[0-9]+$ && "${w[i+1]:-}" =~ ^[\<\>\&] ]]; then continue; fi
+        if [[ "$a" =~ ^[\<\>\&][\<\>\&]*$ ]]; then i=$((i + 1)); continue; fi
+        [[ "$a" =~ ^[0-9]*[\<\>\&] ]] && continue
+        [[ -n "$cut" ]] || ARGS+=("$a")
+        UNCUT+=("$a")
+    done
 }
 
 # switch_target <checkout|switch> <args...>: the branch the segment leaves checked out, or nothing
 # when it switches no branch (`checkout <ref> -- <paths>`, `checkout <ref> <path>`).
-# The split leaves a redirect as words of the segment: `2>&1` arrives as `2`, `>&`, `1`.
 switch_target() {
-    local sub="$1" a new="" skip="" pos=() i w=()
+    local sub="$1" a new="" skip="" pos=()
     shift
-    w=("$@")
-    for (( i = 0; i < ${#w[@]}; i++ )); do
-        a="${w[i]}"
-        if [[ "$a" =~ ^[0-9]+$ && "${w[i+1]:-}" =~ ^[\<\>\&] ]]; then continue; fi
-        if [[ "$a" =~ ^[\<\>\&][\<\>\&]*$ ]]; then i=$((i + 1)); continue; fi
-        [[ "$a" =~ ^[0-9]*[\<\>\&] ]] && continue
+    no_redirs "$@"
+    for a in ${ARGS[@]+"${ARGS[@]}"}; do
         if [[ -n "$skip" ]]; then new="$a"; skip=""; continue; fi
         case "$a" in
             --) [[ "$sub" == checkout ]] && return 0; break ;;
@@ -946,14 +1060,14 @@ push_to_main() {
     done
     if [[ ${#positional[@]} -le 1 ]]; then
         [[ "$tags_only" == yes ]] && return 1
-        is_main "$cur"; return
+        is_main "$cur" "$repo"; return
     fi
     for a in "${positional[@]:1}"; do
         a="${a#+}"
         if [[ "$a" == *:* ]]; then dst="${a#*:}"; [[ -n "$dst" ]] || dst="${a%%:*}"; else dst="$a"; fi
         [[ "$dst" == HEAD || "$dst" == @ ]] || built_path "$dst" && dst="$cur"
         dst="${dst#refs/heads/}"
-        is_main "$dst" && return 0
+        is_main "$dst" "$repo" && return 0
     done
     return 1
 }
@@ -1002,6 +1116,28 @@ git_words() {
     return 0
 }
 
+# prefixed_git <words...>: git_words for git behind a prefix word that takes arguments of its own
+# (`timeout 60 git push`, `env -u X git commit`), which git_words does not step over. Only a segment
+# whose command word is one of GIT_PREFIXES counts, so text that names a commit (`echo git commit`) is
+# not judged as one.
+GIT_PREFIXES=" timeout nice ionice stdbuf xargs sudo env "
+prefixed_git() {
+    local ws=("$@") k w seen=""
+    for (( k = 0; k < ${#ws[@]}; k++ )); do
+        w="${ws[k]##*[/\\]}"; w="${w,,}"; w="${w%.exe}"
+        if [[ -z "$seen" ]]; then
+            case "${ws[k]}" in
+                [A-Za-z_]*=*|'{'|'!'|time|command|nohup|exec|do|then|else|elif|if|while|until) continue ;;
+            esac
+            [[ "$GIT_PREFIXES" == *" $w "* ]] || return 1
+            seen=1
+        elif [[ "$w" == git ]]; then
+            git_words "${ws[@]:k}"; return
+        fi
+    done
+    return 1
+}
+
 # shown <path>: a path for a refusal message. The file tools read Git Bash's /tmp as C:/tmp, so a
 # path outside the /<drive>/ form is spelled the Windows way; cygpath only runs on this rare path.
 shown() {
@@ -1034,9 +1170,14 @@ built_word() {
     [[ -n "$w" && " $BUILT_TOOLS " == *" $w "* ]] || return 1
     BUILT_TOOL="$w"
     for w in "${ws[@]:i+1}"; do
+        # A substitution as a workspace's value can hold a blank, which the publish rule's option
+        # pattern does not step over.
+        if [[ "$skip" == ws && ( "$w" == '$' || "$w" == *'$('* || "$w" == *'`'* ) ]]; then return 0; fi
         if [[ -n "$skip" ]]; then skip=""; continue; fi
         case "$w" in
             -R|--repo|--prefix|--manifest-path|-C|--cwd|--dir|--directory|--project) skip=1; continue ;;
+            -F|--filter|--workspace) skip=ws; continue ;;
+            -w) [[ "$BUILT_TOOL" == npm ]] && skip=ws; continue ;;    # npm's workspace; pnpm's -w takes no value
             -*) continue ;;
         esac
         # shellcheck disable=SC2053
@@ -1138,13 +1279,15 @@ json_str() {
 }
 
 # temp_path <word>: succeeds when <word> names something inside a temp area, spelled literally: no other
-# variable, no . or .. component, never the temp root itself. $TMPDIR counts only when it is set here.
+# variable, no . or .. component, never the temp root itself or a glob for all it holds (/tmp/*).
+# $TMPDIR counts only when it is set here.
 temp_path() {
     local p="${1//$'\x1e'/ }" t='\$tmpdir|\$\{tmpdir\}|'
     p="${p//\\//}"; p="${p,,}"
     [[ -n "${TMPDIR:-}" ]] || t=""
     [[ "$p" =~ ^(/tmp|${t}\$env:te?mp|([a-z]:|/[a-z])/users/[^/]+/appdata/local/temp)/+([^/].*)$ ]] || return 1
     p="/${BASH_REMATCH[3]}/"
+    [[ "$p" =~ ^/[*?.]+/ ]] && return 1
     [[ "$p" != *[\$\`]* && "$p" != */./* && "$p" != */../* ]]
 }
 
@@ -1246,6 +1389,21 @@ list_tree() {
     return 0
 }
 
+# scratch_step <words...>: succeeds when the step is bash itself running, by an absolute path, the
+# scratch.sh beside this hook's own skills folder, which judges each path where it really is when it
+# runs: the step then passes as one an ALLOW rule names. A script of that name anywhere else, or one
+# reached through a relative path or another program, is judged as any script is. So is the step when
+# an argument holds a substitution, which runs a command of its own.
+scratch_step() {
+    local w p="${2:-}"
+    [[ "$IS_PS" != yes && ( "$1" == bash || "$1" == bash.exe ) && $# -ge 3 ]] || return 1
+    p="${p//$'\x1e'/ }"; p="${p//\\//}"
+    abs_path "$p" && [[ "${p##*/}" == scratch.sh ]] || return 1
+    for w in "${@:3}"; do [[ "$w" != *'$('* && "$w" != *'`'* ]] || return 1; done
+    p="$(to_posix "$p")"
+    [[ -f "$p" && "$p" -ef "$(phys_dir "$_here")/../skills/scratch.sh" ]]
+}
+
 # restore_staged_only <restore args...>: succeeds when `git restore` touches the index alone.
 restore_staged_only() {
     local a c staged="" tree="" skip=""
@@ -1265,7 +1423,8 @@ restore_staged_only() {
     [[ -n "$staged" && -z "$tree" ]]
 }
 
-ASKED=(); LISTED=""; dir_delete=""
+# OLD_DIR is where `cd -` goes, the dir the last cd or popd left; PUSHED holds the dirs popd returns to.
+ASKED=(); LISTED=""; dir_delete=""; DIR_STACK=(); OLD_DIR=""; PUSHED=()
 warned=""; warn_mode="ask"; ADD_DIRS=(); ADD_ARGS=(); declare -A SWITCHED=()
 COMMIT_TOPS=(); declare -A COMMIT_REPO=() COMMIT_ALL=()
 while IFS= read -r line; do
@@ -1275,6 +1434,19 @@ while IFS= read -r line; do
     [[ ${#words[@]} -gt 0 ]] || continue
     seg="${words[*]}"
     [[ -n "${seg// }" ]] || continue
+    # The parser's marks around what runs in a shell of its own, where a cd ends with it. That shell
+    # starts from the dir, OLD_DIR and PUSHED of the one around it, kept as one word joined by \x1f.
+    if [[ "$seg" == $'\x1c(' ]]; then
+        printf -v a '\x1f%s' ${PUSHED[@]+"${PUSHED[@]}"}
+        DIR_STACK+=("$dir"$'\x1f'"$OLD_DIR$a"); continue
+    fi
+    if [[ "$seg" == $'\x1c)' ]]; then
+        if (( ${#DIR_STACK[@]} )); then
+            IFS=$'\x1f' read -r -a PUSHED <<<"${DIR_STACK[-1]}"; unset 'DIR_STACK[-1]'
+            dir="${PUSHED[0]}"; OLD_DIR="${PUSHED[1]:-}"; PUSHED=("${PUSHED[@]:2}")
+        fi
+        continue
+    fi
     # The arguments of a [System.IO.Directory]::Delete call: the split leaves them a segment of their own.
     if [[ -n "$dir_delete" ]]; then
         a="${words[*]}"; p="${a%%,*}"; p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
@@ -1292,17 +1464,23 @@ while IFS= read -r line; do
             [[ "${a,,}" =~ ^-(literal)?path$ ]] && args=("${args[@]:1}")
             while [[ "${args[0]:-}" =~ ^-[LPe@]+$ ]]; do args=("${args[@]:1}"); done
             [[ "${args[0]:-}" == -- ]] && args=("${args[@]:1}")
+            was="$dir"
             if [[ ${#args[@]} -ge 1 && "${args[0]}" != "-" ]]; then
                 dir="$(resolve "${args[0]}")"; DIR_LIT=1
                 built_path "$dir" && { dir="$SESSION_DIR"; DIR_LIT=""; }
             elif [[ ${#args[@]} -eq 0 ]]; then dir="$HOME"; DIR_LIT=1
-            else DIR_LIT=""; fi
+            else dir="${OLD_DIR:-$SESSION_DIR}"; DIR_LIT=""; fi
+            OLD_DIR="$was"
+            [[ "${words[0],,}" == push* ]] && PUSHED+=("$was")
             continue ;;
-        popd|pop-location) DIR_LIT=""; continue ;;
+        popd|pop-location)
+            OLD_DIR="$dir"; DIR_LIT=""
+            if (( ${#PUSHED[@]} )); then dir="${PUSHED[-1]}"; unset 'PUSHED[-1]'; else dir="$SESSION_DIR"; fi
+            continue ;;
     esac
 
     FORMS=("$seg")
-    if git_words "${words[@]}"; then
+    if git_words "${words[@]}" || prefixed_git "${words[@]}"; then
         # shellcheck disable=SC2053
         [[ "$GIT_SUB" == $BUILT_CHARS ]] && block_built git "$seg"
         FORMS+=("git $GIT_SUB${GIT_ARGS[*]:+ ${GIT_ARGS[*]}}")
@@ -1315,9 +1493,12 @@ while IFS= read -r line; do
             guard_conf "$repo"
             t="$(code_repo_top "$repo")" || t=""
             # A switch earlier in the same call is not checked out yet when the hook runs.
-            if [[ "$G_GUARD" == yes ]] && { commit_on_main "$repo" || { [[ -n "$t" ]] && is_main "${SWITCHED[$t]:-}"; }; }; then
-                block "$seg" "main is checked out in $(shown "$(code_repo_top "$repo")"). Commit on the task's branch (a worktree or \`git switch -c\`), never on main."
+            b=""
+            if [[ "$G_GUARD" != yes ]]; then :
+            elif commit_on_main "$repo"; then b="$(current_branch "$repo")"
+            elif [[ -n "$t" ]] && is_main "${SWITCHED[$t]:-}" "$repo"; then b="${SWITCHED[$t]}"
             fi
+            [[ -z "$b" ]] || block "$seg" "$b is checked out in $(shown "$t"). Commit on the task's branch (a worktree or \`git switch -c\`), never on $b."
             # Each repo committed in is audited after the loop, once, with -a if any of its commits has it.
             # -a alone or in a cluster (-am); the letters after one that takes a value are that value.
             if [[ -n "$t" ]]; then
@@ -1339,13 +1520,15 @@ while IFS= read -r line; do
         block_built "$BUILT_TOOL" "$seg"
     fi
 
+    BARE=()
+    for f in "${FORMS[@]}"; do [[ "$f" == '#'* ]] && f=""; BARE+=("${f%% #*}"); done
     conf_rule
     if [[ "$RULE" == BLOCK ]]; then
         block "$seg" "This command is reserved for the user (commands.conf). Don't find another way to run it; say what you wanted and why."
     fi
     listed="$LISTED"; LISTED=""
     if [[ -z "$RULE" || "$RULE" == ASK ]]; then
-        [[ -z "$RULE" ]] && matches "${ALLOW[@]}" && { GIT_SUB=""; repo=""; continue; }
+        [[ -z "$RULE" ]] && { allowed || scratch_step "${words[@]}"; } && { GIT_SUB=""; repo=""; continue; }
         if matches "${BLOCK[@]}"; then
             block "$seg" "This command is reserved for the user. Don't find another way to run it; say what you wanted and why."
         fi
@@ -1353,7 +1536,8 @@ while IFS= read -r line; do
     # The main guard is structural: a commands.conf ALLOW does not lift it.
     if [[ "${GIT_SUB:-}" == push ]]; then
         guard_conf "$repo"
-        if [[ "$G_GUARD" == yes ]] && push_to_main "$repo" "${GIT_ARGS[@]}"; then
+        no_redirs ${GIT_ARGS[@]+"${GIT_ARGS[@]}"}
+        if [[ "$G_GUARD" == yes ]] && { push_to_main "$repo" ${ARGS[@]+"${ARGS[@]}"} || { (( ${#UNCUT[@]} > ${#ARGS[@]} )) && push_to_main "$repo" "${UNCUT[@]}"; }; }; then
             block "$seg" "This push updates main of $(shown "$(code_repo_top "$repo")"). Push the task's branch and merge through a PR (or the project's merge step); main is never pushed from a session."
         fi
     fi
@@ -1411,7 +1595,14 @@ if [[ -n "$sys$ctx$reason" ]]; then
     out="{"
     [[ -n "$sys" ]] && out+="\"systemMessage\":\"$sys\","
     out+="\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\""
-    [[ -n "$reason" ]] && out+=",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"$reason\""
+    if [[ -n "$reason" && "$DECISION" == deny ]]; then
+        hint="$ASK_HINT"
+        if (( ${#ASKED[@]} )) && [[ "${ASKED[*]}" == *"deletes a directory tree: "* ]] && h="$(scratch_sh)"; then
+            hint="Refused, not asked, since an agent runs this: for a clean folder run, with the Bash tool, \`bash \"$h\" new <scratchpad> <name>\`; delete in a scratchpad or mktemp folder only with \`bash \"$h\" rm <path>...\`. Any other delete needs the user: report it in your result."
+        fi
+        reason+="\\n$(json_str "$hint")"
+    fi
+    [[ -n "$reason" ]] && out+=",\"permissionDecision\":\"$DECISION\",\"permissionDecisionReason\":\"$reason\""
     [[ -n "$ctx" ]] && out+=",\"additionalContext\":\"$ctx\""
     printf '%s}}\n' "$out"
 fi

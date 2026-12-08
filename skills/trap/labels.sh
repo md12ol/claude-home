@@ -9,9 +9,10 @@
 #
 # Sets L_BITES, L_INSTEAD, L_WHY and L_ADDED to the labels exactly as the template at the top of the
 # file writes them (`### <...>` and the lines under it; without one, the first entry), and L_SLUG to
-# yes where Added: carries a slug (the template asks for one, or PEOPLE=shared). The global file has
-# fixed plain labels and always a slug. Bash alone, no child process: a grep or sed per label is one
-# more process that a loaded Windows machine can lose, leaving that label empty.
+# yes where Added: carries a slug (the template asks for one, or PEOPLE=shared). A label the file
+# gives nowhere is the plain one. The global file has fixed plain labels and always a slug. Bash
+# alone, no child process: a grep or sed per label is one more process that a loaded Windows machine
+# can lose, leaving that label empty.
 # shellcheck disable=SC2034
 entry_labels() {
     local l h pre on=0 tpl=() any=0 lines=()
@@ -33,6 +34,7 @@ entry_labels() {
         [[ -n "$L_WHY" || "$h" != *why* ]] || L_WHY="$pre"
         [[ -n "$L_ADDED" || "$h" != *added* ]] || L_ADDED="$pre"
     done
+    : "${L_BITES:=- Bites when:}" "${L_INSTEAD:=- Instead:}" "${L_WHY:=- Why:}" "${L_ADDED:=- Added:}"
     [[ "${PEOPLE:-solo}" != shared ]] || L_SLUG=yes
     if [[ "$2" == global ]]; then L_BITES='- Bites when:'; L_INSTEAD='- Instead:'; L_WHY='- Why:'; L_ADDED='- Added:'; L_SLUG=yes; fi
 }

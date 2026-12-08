@@ -81,4 +81,5 @@ if [[ -z "$block" ]]; then echo "no entry headed '### $TITLE' in $(tool_path "$f
     remove || { echo "NOT RETIRED: written to $(tool_path "$r") but $(tool_path "$f") could not be rewritten: remove the entry there by hand"; exit 1; }
     echo "retired to $r${made:-}"
     git -C "$CLAUDE_DIR" diff --stat -- work/ 2>/dev/null
+    exit 0
 fi

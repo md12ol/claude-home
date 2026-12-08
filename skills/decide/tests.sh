@@ -39,13 +39,23 @@ check "context: KEYWORDS header, the entry matched in its body printed whole, th
 
 # --- a deletion stops the append and names the line, even where numstat would pair it with the new
 # entry's identical line and report 0; a missing final newline does not
+C="$TMP/coderepo"; repo "$C"; mkdir -p "$C/.claude/work"; echo 'PEOPLE="solo"' > "$C/.claude/project.conf"
+git -C "$P/.claude" show :work/decisions.md > "$C/.claude/work/decisions.md"
+git -C "$C" add -A && git -C "$C" commit -q -m 'docs in the code repo'
+sed -i '/^\*\*Why:\*\* because$/d' "$C/.claude/work/decisions.md"
+cd "$C" || exit 1
+dec 'After a deletion' because
+in_code="$(has '^deletions in work/decisions\.md: ' "$out")|$rc"
+cd "$P" || exit 1
 sed -i '/^\*\*Why:\*\* because$/d' "$F"
 gone="$(git -C "$P/.claude" show :work/decisions.md | grep -n '^\*\*Why:\*\* because$' | head -n1 | cut -d: -f1)"
 before="$(cat "$F")"
 dec 'After a deletion' because
 # guards: a changed past decision going unreported (safety: decisions.md is append-only)
 # guards: the session told to restore the file, which drops every entry appended since the last save (bit | safety)
-check "append: a deletion names the staged line, appends nothing, exit 1, prints no restore command" "deletions in work/decisions.md: a past entry changed, so nothing was appended; these lines of the staged file changed or went:|  $gone: **Why:** because|Report these lines to the user and stop: never restore, rewrite or commit the file yourself.|1|same|0" "$(head -n3 <<<"$out" | paste -sd'|')|$rc|$([[ "$(cat "$F")" == "$before" ]] && echo same)|$(has 'checkout' "$out")"
+# guards: the staged file read as empty where the code repo tracks .claude/, so the deletion passes
+# (safety; a run of its own: only a .claude/ below its repo's root shows it)
+check "append: a deletion names the staged line, appends nothing, exit 1, prints no restore command" "deletions in work/decisions.md: a past entry changed, so nothing was appended; these lines of the staged file changed or went:|  $gone: **Why:** because|Report these lines to the user and stop: never restore, rewrite or commit the file yourself.|1|same|0|1|1" "$(head -n3 <<<"$out" | paste -sd'|')|$rc|$([[ "$(cat "$F")" == "$before" ]] && echo same)|$(has 'checkout' "$out")|$in_code"
 git -C "$P/.claude" checkout -q -- work/decisions.md
 printf '%s' "$(cat "$F")" > "$F"; git -C "$P/.claude" commit -qam 'no final newline'
 dec 'After no newline' because
@@ -55,10 +65,11 @@ check "append: a missing final newline is explained, not restored" "the one dele
 git -C "$P/.claude" rm -q --cached work/decisions.md
 
 # --- a timed file whose newest entry carries the old separators
-printf '# Decisions\n\n## <YYYY-MM-DD> <HH:MM> - <author> - <title>\n**Chose:**\n\n## 2026-10-19 10:00 - Alice - Old one\n**Chose:** x\n\n*old-slug %s decided 2026-10-19 10:00 %s Alice.*\n' "$MID" "$EM" > "$F"
+printf '# Decisions\n\n## <YYYY-MM-DD> <HH:MM> - <author> - <title>\n**Chose:**\n\n## 2026-10-19 10:00 - Alice - Old C:\\new one\n**Chose:** x\n\n*old-slug %s decided 2026-10-19 10:00 %s Alice.*\n' "$MID" "$EM" > "$F"
 dec 'Next thing' because
 new="$(sed -n '/Next thing/,$p' "$F")"
-# guards: the old separators copied into a new entry, which the refusal then blocks (bit)
+# guards: the old separators copied into a new entry, which the refusal then blocks, or a newest
+# heading that holds a backslash never matched, so the entry gets no stamp (bit)
 check "append: timed heading, the stamp followed with ' - ' and today's date, ASCII" "1|1|0" "$(has "^## $today [0-9]{2}:[0-9]{2} - Test - Next thing\$" "$new")|$(has "^\*new-slug - decided $today [0-9]{2}:[0-9]{2} - Test\.\*\$" "$new")|$(ascii "$new")"
 
 # --- CRLF is kept
@@ -135,7 +146,7 @@ dec 'No git' because
 # guards: append exiting non-zero outside a git repo (bit)
 check "append: outside a git repo it appends, says so and exits 0" "appended to $TT/nogit/.claude/work/decisions.md; $TT/nogit/.claude is not a git repo, so there is no diff to check|1|0" "$out|$(has "^## $today - No git\$" "$(cat "$N/.claude/work/decisions.md")")|$rc"
 yes '**Why:** a line of prose about as long as a decisions.md line.' | head -c 65536 > "$N/.claude/work/decisions.md"
-rc=0; TITLE=Big CHOSE=c WHY=w REJECTED=r AFFECTS=a SLUG=s timeout 20 bash "$(dirname "${BASH_SOURCE[0]}")/append.sh" >/dev/null || rc=$?
+rc=0; TITLE=Big CHOSE=c WHY=w REJECTED=r AFFECTS=a SLUG=s timeout 20 bash "$ROOT_DIR/skills/decide/append.sh" >/dev/null || rc=$?
 # guards: a here-string of 64 KiB never returning under Git Bash, so every /decide hung (bit |
 # platform: a Git Bash here-string)
 check "append: a 64 KiB decisions.md appends, no hang" "0|1" "$rc|$(grep -c '^## [0-9-]* - Big$' "$N/.claude/work/decisions.md")"

@@ -14,7 +14,7 @@
 # <dir>` per code repo, from `git branch --list`; `== plan branch: none in plan`); the first 30 lines
 # of history.md; the last 40 lines of work/decisions.md and of work/traps.md; the headings of the
 # staging files where TRACKER_FIRST=no, then `== work/issues.md entries the plan names`: for each
-# entry whose title the plan quotes, `<line>: <title> (<tier>) -> remove it in this save: ...` when
+# entry whose title the plan quotes, `<line>: <title> [(<tier>)] -> remove it in this save: ...` when
 # a merge commit on main holds the plan's branch, else `-> update it in this save: ...`, or
 # `(none)`; the `TEMPORARY (` markers from git grep in each code repo
 # (`-- <dir>`), in the plan branch's worktree (`-- <worktree> (<branch>)`) or, where no checkout
@@ -94,12 +94,14 @@ named_entries() {
   plan_n="$(norm < "$WORK_CURRENT/plan.md")"
   plan_l="$(tr -d '\r' < "$WORK_CURRENT/plan.md" | sed -E 's/^[[:space:]]*(#+|[-*]( \[.\])?|[0-9]+\.)[[:space:]]+//' |
     while IFS= read -r l; do printf '%s' "$l" | norm; echo; done)"
-  tr -d '\r' < work/issues.md | awk '/^## /{ s = substr($0, 4); sub(/:.*/, "", s) } /^### [^<]/{ print NR "\t" s "\t" substr($0, 5) }' |
-    while IFS=$'\t' read -r n tier t; do
+  # A unit separator between the fields: an entry above the first `## ` heading has no tier, and a
+  # read split on tabs would merge that empty field away.
+  tr -d '\r' < work/issues.md | awk '/^## /{ s = substr($0, 4); sub(/:.*/, "", s) } /^### [^<]/{ print NR "\037" s "\037" substr($0, 5) }' |
+    while IFS=$'\037' read -r n tier t; do
       tn="$(printf '%s' "$t" | norm)"; tn="${tn# }"; tn="${tn% }"
       [[ -n "$tn" ]] || continue
       if [[ "$plan_n" == *"|$tn|"* || $'\n'"$plan_l"$'\n' == *$'\n'"$tn"$'\n'* ]]; then
-        echo "$n: $t ($tier) -> $verdict"; hit=1
+        echo "$n: $t${tier:+ ($tier)} -> $verdict"; hit=1
       fi
     done
   [[ $hit -eq 1 ]] || echo "(none)"

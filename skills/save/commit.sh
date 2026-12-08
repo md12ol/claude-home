@@ -25,11 +25,11 @@ set -uo pipefail
 [[ -n "${CLAUDE_DIR:-}" ]] || { echo "STOP: no .claude/ above $PWD"; exit 1; }
 # With no owner, work/$OWNER_DIR is work/ itself: every owner's directory would be staged.
 [[ "$PEOPLE" != shared || -n "${OWNER_DIR:-}" ]] || { echo "STOP: git user.email '${GIT_EMAIL:-}' is not in work/owners.txt; nothing committed"; exit 1; }
+# shellcheck source=planlib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/planlib.sh"
 in_code=""
 if [[ ! -e "$CLAUDE_DIR/.git" ]]; then
-  # The string parent, not $CLAUDE_DIR/.., which a .claude junction resolves into another repo.
-  code="${CLAUDE_DIR%/*}"
-  if git -C "$code" ls-files --error-unmatch -- .claude >/dev/null 2>&1 && ! git -C "$code" check-ignore -q .claude/work; then
+  if docs_in_code_repo "$CLAUDE_DIR"; then
     in_code=1
   else echo "NOT A REPO: $CLAUDE_DIR; nothing committed"; exit 0; fi
 fi
@@ -61,17 +61,23 @@ if [[ -n "$in_code" ]]; then
   echo "CODE REPO: $CLAUDE_DIR is tracked by the code repo and is committed with the code; nothing committed by /save"
   exit 0
 fi
+# A shared commit names the pathspecs with something staged: with none, git would take whatever else
+# is staged, another owner's directory included. A merge being concluded is committed whole, since
+# git refuses a pathspec then.
+only=() whole=""
+[[ "$PEOPLE" == shared ]] && ! git -C "$CLAUDE_DIR" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || whole=1
 if [[ "$PEOPLE" == shared ]]; then
   set -- ':(glob)work/*.md'; [[ -e "$CLAUDE_DIR/work/$OWNER_DIR" ]] && set -- "work/$OWNER_DIR" "$@"
   # One add per pathspec: git stages nothing at all when any pathspec of a call matches no file.
-  for p in "$@"; do git -C "$CLAUDE_DIR" add -A -- "$p" 2>/dev/null; done
+  for p in "$@"; do
+    git -C "$CLAUDE_DIR" add -A -- "$p" 2>/dev/null
+    [[ -n "$whole" || -z "$(git -C "$CLAUDE_DIR" diff --cached --name-only -- "$p")" ]] || only+=("$p")
+  done
 else git -C "$CLAUDE_DIR" add -A; fi
 git -C "$CLAUDE_DIR" status --short
-if git -C "$CLAUDE_DIR" diff --cached --quiet; then echo "save: nothing to commit"; exit 0; fi
-# shellcheck source=planlib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/planlib.sh"
+if [[ -z "$whole" && ${#only[@]} -eq 0 ]] || git -C "$CLAUDE_DIR" diff --cached --quiet; then echo "save: nothing to commit"; exit 0; fi
 eol_report "$CLAUDE_DIR"
-if out="$(git -C "$CLAUDE_DIR" commit -q -m "Save: $MSG" 2>&1)"; then
+if out="$(git -C "$CLAUDE_DIR" commit -q -m "Save: $MSG" -- ${only[@]+"${only[@]}"} 2>&1)"; then
   echo "save: $(git -C "$CLAUDE_DIR" rev-parse --short HEAD)"
 else
   echo "save: not committed ($(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1))"

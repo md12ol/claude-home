@@ -45,6 +45,10 @@ if [[ "$dot" -ef "$here" || "$pdot/" == "$(pwd -P)/"* ]]; then
     stop "the config dir $sd$via is this clone or a folder inside it; point it at the folder Claude Code keeps its settings in"
 fi
 [[ ! -f "$dot/install.sh" || ! -f "$dot/project.conf.example" ]] || stop "the config dir $sd$via holds a copy of this repo (install.sh, project.conf.example); a clone is linked into Claude Code's own folder, never into another clone"
+case "${1:-}" in
+    ""|--settings|--uninstall) [[ $# -le 1 ]] || stop "one argument at most, --settings or --uninstall" ;;
+    *) stop "unknown argument '$1' (use --settings, --uninstall, or none)" ;;
+esac
 LINKED="CLAUDE.md hooks skills agents"
 aside_suffix=".pre-global"
 PY="$(find_python)" || PY=""
@@ -99,7 +103,7 @@ note_numbered() {    # note_numbered <path>: name each <path>.<n> that uninstall
     return 0
 }
 
-# link_into_dot <name>: ~/.claude/<name> -> <repo>/<name>, moving a real one aside. Returns 1 when
+# link_into_dot <name>: ~/.claude/<name> -> <repo>/<name>, moving the user's own aside. Returns 1 when
 # the link cannot be made, with the old entry (and skills/synced) put back where they were.
 link_into_dot() {
     local name="$1" phys want aside="" synced_moved=""
@@ -109,7 +113,13 @@ link_into_dot() {
     if [[ -L "$linkpath" ]]; then
         phys="$(cd "$linkpath" 2>/dev/null && pwd -P || readlink -f "$linkpath" 2>/dev/null)"
         if [[ "$phys" == "$want" ]]; then echo "linked $name"; return 0; fi
-        rm -f "$linkpath"
+        # A link that leads nowhere, or into another clone of this repo, is an install's own and is
+        # replaced; any other is the user's and is moved aside below.
+        if [[ ! -e "$linkpath" ]]; then
+            rm -f "$linkpath"
+        elif _is_config_repo "${phys%/*}"; then
+            rm -f "$linkpath" && echo "relinked $name (was $phys)"
+        fi
     elif [[ "$name" == "skills" && -d "$linkpath/synced" && ! -e "$target/synced" ]]; then
         mv "$linkpath/synced" "$target/synced" && synced_moved=1 && echo "moved skills/synced into the repo (ignored there)"
     fi
@@ -137,7 +147,7 @@ link_into_dot() {
             ln -s "$target" "$linkpath"
         fi
     fi
-    if [[ -L "$linkpath" ]]; then echo "linked $name"; return 0; fi
+    if [[ -L "$linkpath" && "$linkpath" -ef "$target" ]]; then echo "linked $name"; return 0; fi
     echo "FAILED to link $name" >&2
     if [[ -n "$aside" && ! -e "$linkpath" ]] && mv "$aside" "$linkpath"; then
         echo "put the old $sd/$name back" >&2
@@ -148,21 +158,34 @@ link_into_dot() {
     return 1
 }
 
-unlink_from_dot() {  # unlink_from_dot <name>: remove the link and restore what was moved aside
-    local name="$1"
+unlink_from_dot() {  # unlink_from_dot <name>: remove the clone's link and put the .pre-global entry back
+    local name="$1" e
     local linkpath="$dot/$name"
-    [[ -L "$linkpath" ]] && rm -f "$linkpath" && echo "unlinked $name"
+    # A live link that leads elsewhere is the user's own and stays.
+    [[ -L "$linkpath" && ( ! -e "$linkpath" || "$linkpath" -ef "$here/$name" ) ]] && rm -f "$linkpath" && echo "unlinked $name"
+    # A link of the user's own goes back first, so that skills/synced returns into the folder it leads to.
+    if [[ -L "$linkpath$aside_suffix" && -e "$linkpath$aside_suffix" && ! -e "$linkpath" && ! -L "$linkpath" ]]; then
+        mv "$linkpath$aside_suffix" "$linkpath" && echo "restored $sd/$name"
+    fi
     # skills/synced came from whichever config dir was linked first; ~/.claude still using it keeps it.
     if [[ "$name" == "skills" && -n "$via" && -d "$here/skills/synced" && -L "$HOME/.claude/skills" && "$HOME/.claude/skills" -ef "$here/skills" ]]; then
         echo "left skills/synced in the repo: ~/.claude still links skills to it"
     elif [[ "$name" == "skills" && -d "$here/skills/synced" && ! -e "$linkpath/synced" ]]; then
         mkdir -p "$linkpath" && mv "$here/skills/synced" "$linkpath/synced" && echo "moved skills/synced back"
     fi
-    if [[ -e "$linkpath$aside_suffix" ]]; then
+    if [[ -e "$linkpath$aside_suffix" || -L "$linkpath$aside_suffix" ]]; then
         if [[ -e "$linkpath" ]]; then
-            if [[ "$name" == "skills" ]]; then
-                # only synced was put back; merge the rest of the old folder in
-                cp -rn "$linkpath$aside_suffix/." "$linkpath/" && rm -rf "$linkpath$aside_suffix" && echo "restored $sd/$name"
+            if [[ "$name" == "skills" && ! -L "$linkpath$aside_suffix" ]]; then
+                # only synced was put back; the rest of the old folder moves in, and a name both hold stays aside
+                for e in "$linkpath$aside_suffix"/* "$linkpath$aside_suffix"/.[!.]* "$linkpath$aside_suffix"/..?*; do
+                    [[ -e "$e" || -L "$e" ]] || continue
+                    [[ -e "$linkpath/${e##*/}" || -L "$linkpath/${e##*/}" ]] || mv "$e" "$linkpath/"
+                done
+                if rmdir "$linkpath$aside_suffix" 2>/dev/null; then
+                    echo "restored $sd/$name"
+                else
+                    echo "both $sd/$name and $name$aside_suffix hold the same names; merge by hand" >&2
+                fi
             else
                 echo "both $sd/$name and $name$aside_suffix exist; merge by hand" >&2
             fi
@@ -242,7 +265,7 @@ installed_in() {     # installed_in <dir>: <dir> holds a link to this clone or a
     local n
     for n in $LINKED; do
         [[ -L "$1/$n" && "$1/$n" -ef "$here/$n" ]] && return 0
-        [[ -e "$1/$n$aside_suffix" ]] && return 0
+        [[ -e "$1/$n$aside_suffix" || -L "$1/$n$aside_suffix" ]] && return 0
     done
     for n in "$1/rules"/*.md; do own_rule "$n" && return 0; done
     [[ -e "$1/settings.json$aside_suffix" ]]
@@ -258,6 +281,13 @@ if [[ "${1:-}" == "--uninstall" ]]; then
         fi
         exit 1
     fi
+    # Another clone's install owns the settings.json and the .pre-global entries beside its links.
+    for n in $LINKED; do
+        l="$dot/$n"
+        [[ -L "$l" && -e "$l" && ! "$l" -ef "$here/$n" ]] || continue
+        phys="$(cd "$l" 2>/dev/null && pwd -P || readlink -f "$l" 2>/dev/null)"
+        ! _is_config_repo "${phys%/*}" || stop "$sd/$n links into another clone, ${phys%/*}: run that clone's install.sh --uninstall"
+    done
     for n in $LINKED; do unlink_from_dot "$n"; done
     unlink_rules
     status=0
@@ -298,9 +328,15 @@ if [[ "${1:-}" == "--uninstall" ]]; then
 fi
 
 mkdir -p "$dot"
-git config core.hooksPath githooks && echo "core.hooksPath=githooks"
+# Without a .git of its own here, git would set the key in whichever repository encloses the folder.
+if [[ -e .git ]]; then
+    git config core.hooksPath githooks && echo "core.hooksPath=githooks"
+else
+    echo "core.hooksPath not set: $here is not a git checkout of its own, so the pre-commit checks are off" >&2
+fi
 for f in settings.json private/settings.json; do
-    if git show ":$f" 2>/dev/null | grep -qE '"(allow|additionalDirectories)"[[:space:]]*:'; then
+    # The count, not grep -q: under pipefail its early exit makes git's SIGPIPE a failure.
+    if [[ "$(git show ":$f" 2>/dev/null | grep -cE '"(allow|additionalDirectories)"[[:space:]]*:')" != 0 ]]; then
         echo "$f in the index carries machine-specific keys; pre-commit will refuse it" >&2
     fi
 done
@@ -325,6 +361,12 @@ link_rules || rules_status=1
 # replaces a top-level key whole. A seed made before the marker existed is marked while it is still
 # byte for byte a fresh seed.
 live="$dot/settings.json" new="$dot/settings.json.new" settings_status=0
+place_settings() {   # place_settings: move the composed file over the live one; on failure remove it and return 1
+    mv -f "$new" "$live" && return 0
+    rm -f "$new"
+    echo "could not write $sd/settings.json: the move into place failed" >&2
+    return 1
+}
 if [[ -f "$live" && ! -f "$seeded" && ! -f "$live.pre-global" ]] && installed_from ""; then mark_seed; fi
 if [[ -z "$PY" ]]; then
     if [[ ! -f "$live" ]]; then
@@ -341,7 +383,7 @@ elif ! keys="$(compose "$live" "$new")"; then
     echo "$sd/settings.json left alone: the settings could not be composed" >&2
     settings_status=1
 elif [[ ! -f "$live" ]]; then
-    mv "$new" "$live" && echo "seeded $sd/settings.json" && mark_seed
+    if place_settings; then echo "seeded $sd/settings.json" && mark_seed; else settings_status=1; fi
 elif [[ -z "$keys" ]]; then
     rm -f "$new"
     echo "settings.json unchanged"
@@ -356,7 +398,11 @@ elif [[ "${1:-}" == "--settings" && -f "$seeded" ]]; then
         fi
         copy="previous kept as ${prev##*/}, which uninstall does not put back: it changed since, or cksum could not check it"
     fi
-    mv -f "$new" "$live" && mark_seed && echo "merged the repo's settings into $sd/settings.json: $keys (install seeded it; $copy)"
+    if place_settings; then
+        mark_seed && echo "merged the repo's settings into $sd/settings.json: $keys (install seeded it; $copy)"
+    else
+        settings_status=1
+    fi
 elif [[ "${1:-}" == "--settings" ]]; then
     prev="$(free_path "$live.pre-global")"
     if ! cp "$live" "$prev"; then
@@ -364,7 +410,12 @@ elif [[ "${1:-}" == "--settings" ]]; then
         echo "could not keep a copy of $sd/settings.json; left it alone" >&2
         exit 1
     fi
-    mv -f "$new" "$live" && echo "merged the repo's settings into $sd/settings.json: $keys (previous kept as ${prev##*/})"
+    if place_settings; then
+        echo "merged the repo's settings into $sd/settings.json: $keys (previous kept as ${prev##*/})"
+    else
+        rm -f "$prev"
+        settings_status=1
+    fi
 else
     rm -f "$new"
     echo "the repo's settings differ from $sd/settings.json in $keys; left alone (re-run with --settings to merge them in, or copy the live change into the repo)"

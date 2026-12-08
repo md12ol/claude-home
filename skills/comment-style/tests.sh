@@ -11,7 +11,7 @@ mkdir -p "$P/.claude/checks"
 printf '#!/usr/bin/env bash\nfile="${1:?usage: comment_audit.sh <file.rs>}"\necho "project audit: $file locale=$LC_ALL"\n' > "$P/.claude/checks/comment_audit.sh"
 printf '# Comment style\r\n\r\n## 1. The test\r\n```\r\n## not a heading\r\n```\r\n### A rule\r\n' > "$P/.claude/comment_style.md"
 mkdir -p "$P/.claude/local"; printf 'Doc comments in Rust are kept.\r\n' > "$P/.claude/local/comment-style.md"
-out="$(bash "$ROOT_DIR/skills/comment-style/run.sh" untracked.rs changed.py 2>&1)"
+out="$(bash "$ROOT_DIR/skills/comment-style/run.sh" "$TT/proj/untracked.rs" changed.py 2>&1)"
 rm -r "$P/.claude/local"
 # guards: a project's local/comment-style.md never reaches the session (contract: CLAUDE.md, an
 # addendum is read before the first step; platform: CRLF); or the project's rules are never read, or named at a /tmp path the Read tool cannot open (bit; platform: Git Bash /tmp)
@@ -21,8 +21,9 @@ check "the addendum comes first, without CRs; then the project's rules, to be re
 # guards: a CR from a CRLF rules file leaks into the section index, or a heading inside a fence is listed (platform: CRLF);
 # the lines are cut out with head and tail, which keep a CR that Git Bash's sed drops
 check "its section index: line numbers, no CR, nothing inside a fence" "sections of comment_style.md:|  3: ## 1. The test|  7: ### A rule" "$(head -n 8 <<<"$out" | tail -n 3 | paste -sd'|')"
-# guards: the audit runs without C.UTF-8, so its grep -P refuses every rule and prints a false clean (bit)
-check "a covered file runs under C.UTF-8" "\$ LC_ALL=C.UTF-8 bash $(tp "$P/.claude/checks/comment_audit.sh") untracked.rs|project audit: untracked.rs locale=C.UTF-8" "$(sed -n '10,11p' <<<"$out" | paste -sd'|')"
+# guards: the audit runs without C.UTF-8, so its grep -P refuses every rule and prints a false clean (bit);
+# or a file named by its absolute path, the form a session passes, is looked for under the cwd and reported missing (bit)
+check "a covered file runs under C.UTF-8" "\$ LC_ALL=C.UTF-8 bash $(tp "$P/.claude/checks/comment_audit.sh") $TT/proj/untracked.rs|project audit: $TT/proj/untracked.rs locale=C.UTF-8" "$(sed -n '10,11p' <<<"$out" | paste -sd'|')"
 # guards: a .py judged by an .rs-only project audit (bit)
 check "an uncovered file is named, not audited" \
     "audit: $TT/proj/.claude/checks/comment_audit.sh covers: rs|not covered: changed.py ($TT/proj/.claude/checks/comment_audit.sh reads .rs only)" \
@@ -34,12 +35,13 @@ out="$(LC_ALL=C.UTF-8 bash "$A" lua_in.py)"
 # guards: Lua inside a Python string flagged as commented-out code, or the string skip swallowing real comments and docstrings (bit)
 check "audit: Lua in a Python string is skipped, real comments and docstrings are flagged" "0|0|1|1" \
     "$(has '#t\.' "$out")|$(has 'a note' "$out")|$(has '^    13:    # x = compute\(y\)$' "$out")|$(has '^    10: 3 lines$' "$out")"
-printf '//! Module\n//! header.\nfn a() {}\n// reads UTF-8 text\n// fixes ABC-12\n/// Two\n/// lines.\nfn b() {}\n' > ref.rs
+printf '//! Module\n//! header.\nfn a() {}\n// reads UTF-8 text\n// fixes ABC-12\n/// Two\n/// lines.\nfn b() {}\n\tlet c = 1;\t// fixes ABC-13\n' > ref.rs
 out="$(LC_ALL=C.UTF-8 bash "$A" ref.rs)"
 # guards: UTF-8 read as a ticket reference (bit),
-# or a leading //! module header flagged as a long docstring
-check "audit: UTF-8 is no reference, a ticket is; a //! header is exempt, a /// run is not" "0|1|0|1" \
-    "$(has '^    4:' "$out")|$(has '^    5:// fixes ABC-12$' "$out")|$(has '^    1: 2 lines$' "$out")|$(has '^    6: 2 lines$' "$out")"
+# or a leading //! module header flagged as a long docstring, or a comment on a line that holds a tab
+# cut off at the tab, so no kind reads its text (bit)
+check "audit: UTF-8 is no reference, a ticket is; a //! header is exempt, a /// run is not" "0|1|0|1|1" \
+    "$(has '^    4:' "$out")|$(has '^    5:// fixes ABC-12$' "$out")|$(has '^    1: 2 lines$' "$out")|$(has '^    6: 2 lines$' "$out")|$(has $'^    9:\tlet c = 1;\t// fixes ABC-13$' "$out")"
 
 # The history kinds: lines 9 to 15 each tell one; every other line is a lookalike.
 printf '%s\n' '#!/usr/bin/env bash' \

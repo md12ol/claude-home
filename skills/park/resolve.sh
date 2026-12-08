@@ -34,7 +34,7 @@ else
     echo "TAKEN: $WORK_PARKED/$slug"
     p="$CLAUDE_DIR/$WORK_PARKED/$slug"
     [[ -f "$p/plan.md" ]] && echo "  $(head -n1 "$p/plan.md" | tr -d '\r')"
-    [[ -f "$p/handoff.md" ]] && tr -d '\r' < "$p/handoff.md" | grep -m1 '^\*\*Blocked on:\*\*' | sed 's/^/  /'
+    b="$(blocked_on "$p/handoff.md")"; [[ -z "$b" ]] || echo "  **Blocked on:** $b"
     n=2; while [[ -e "$CLAUDE_DIR/$WORK_PARKED/$slug-$n" ]]; do n=$((n + 1)); done
     echo "free: $WORK_PARKED/$slug-$n"
   else echo "free: $WORK_PARKED/$slug"; fi

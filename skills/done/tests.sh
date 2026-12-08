@@ -138,8 +138,9 @@ par merge_section; par archive_section
 # guards: the widened branch regex reads a task that only mentions a branch (bit)
 # guards: the CR or the non-ASCII heading separator breaks the slug (platform: a CRLF file read as text; a cp1252 console mangles an em dash)
 # guards: plan_branch loses its ticked-task pattern (bit)
+# guards: a branch named with underscores loses its first word as an owner prefix under a BRANCH_PATTERN that has none, and /done archives the task under the wrong words (contract: done/SKILL.md step 1 takes slug= unasked)
 check "slug: first Create branch task <n>- stripped; heading #<n> dropped; ticked, unverified, numbered Create the/a/a new branch; a branch only mentioned; em dash and CRLF heading; a ticked task reworded to Branch" \
-    "add-export from=branch|add-the-export-v2 from=heading|split-report-pages from=branch|new-thing from=branch|x-y from=branch|merge-only from=heading|em-dash-heading from=heading|gone from=branch" "$(
+    "add-export from=branch|add-the-export-v2 from=heading|split-report-pages from=branch|new-thing from=branch|x-y from=branch|merge-only from=heading|em-dash-heading from=heading|gone from=branch|fix-typo from=branch" "$(
     { slug_of $'# Plan: Add the Export\n\n- [ ] Create branch `14-add-export`\n- [ ] Create branch `999-other`\n'
       slug_of $'# Plan: #12 Add the Export (v2)\n'
       slug_of $'# Plan: X\n\n- [x] Create the branch `Alice_Split_report_pages` in shared\n'
@@ -147,7 +148,8 @@ check "slug: first Create branch task <n>- stripped; heading #<n> dropped; ticke
       slug_of $'# Plan: X\n\n1. [ ] Create a new branch `x-y`\n'
       slug_of $'# Plan: Merge Only\n\n- [ ] Merge the branch `other` into main\n- [ ] Delete a branch `old`\n'
       slug_of $'# Plan \342\200\224 Em Dash Heading\r\n'
-      slug_of $'# Plan: Gone\n\n- [x] Branch `gone` created\n'; } | paste -sd'|')"
+      slug_of $'# Plan: Gone\n\n- [x] Branch `gone` created\n'
+      BRANCH_PATTERN='<n>-<slug>' slug_of $'# Plan: X\n\n- [ ] Create branch `fix_typo`\n'; } | paste -sd'|')"
 
 # --- branch.sh, in a throwaway code repo with a task branch
 printf '# Plan: Add the Export\n\n- [x] Create branch `14-add-export`\n' > "$CUR/plan.md"
@@ -287,9 +289,10 @@ printf 'test@example.com alice Alice\nbob@example.com bob Bob\n' > "$TMP/sh2/.cl
 mkdir -p "$TMP/sh2/.claude/work/alice/current" "$TMP/sh2/.claude/work/bob/current" "$TMP/sh2/.claude/work/archive/2026-01_x" "$TMP/sh2/.claude/work/issues"
 echo a > "$TMP/sh2/.claude/work/alice/current/plan.md"; echo b > "$TMP/sh2/.claude/work/bob/current/plan.md"
 echo r > "$TMP/sh2/.claude/work/archive/2026-01_x/README.md"; echo i > "$TMP/sh2/.claude/work/issues/1-x.md"; echo stray > "$TMP/sh2/.claude/stray.md"
+git -C "$TMP/sh2/.claude" add work/bob/current/plan.md
 out="$(cd "$TMP/sh2" && run_skill_env done commit SLUG=x)"
-# guards: one add with every pathspec stages nothing, or another owner's files are committed (bit | safety)
-check "commit shared: archive, owner, issues and work/*.md only" "1|work/alice/current/plan.md work/archive/2026-01_x/README.md work/issues/1-x.md|1|1" "$(has '^done: [0-9a-f]{7,}$' "$out")|$(git -C "$TMP/sh2/.claude" show --name-only --format= HEAD | sort | paste -sd' ')|$(has '^\?\? work/bob/$' "$out")|$(has '^\?\? work/owners.txt$' "$out")"
+# guards: one add with every pathspec stages nothing, or another owner's files, staged beforehand or not, are committed (bit | safety)
+check "commit shared: archive, owner, issues and work/*.md only" "1|work/alice/current/plan.md work/archive/2026-01_x/README.md work/issues/1-x.md|1|1" "$(has '^done: [0-9a-f]{7,}$' "$out")|$(git -C "$TMP/sh2/.claude" show --name-only --format= HEAD | sort | paste -sd' ')|$(has '^A  work/bob/current/plan.md$' "$out")|$(has '^\?\? work/owners.txt$' "$out")"
 
 par_collect merge_section archive_section
 summary

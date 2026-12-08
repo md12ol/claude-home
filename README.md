@@ -18,7 +18,7 @@ cloned into and `<config dir>` is `~/.claude`, or `$CLAUDE_CONFIG_DIR` when that
   (`TRACKER_CLI=gh`), the issue and pull request lines in the brief and `/load`, and the issue
   skill.
 - **`shellcheck`**, only to lint the scripts the way `.shellcheckrc` expects:
-  `shellcheck -S warning hooks/*.sh githooks/* install.sh skills/*.sh skills/*/*.sh`.
+  `shellcheck -S warning hooks/*.sh githooks/* install.sh skills/*.sh skills/*/*.sh tests/*/tests.sh`.
 
 ## Install
 
@@ -136,7 +136,10 @@ its own, ignored by the code repo), or an interview that also writes the project
 `commands.conf`. In a folder with no manifest the interview also scaffolds the code: a Rust crate
 or a Python package, and for any other language only the files you name. Once `project.conf`
 exists, the command guard refuses Claude's commits on `main` in the code repo (`BLOCK_MAIN=no`
-turns that off).
+turns that off). In a subagent's call (the Agent tool, a workflow agent) the guard refuses what it
+would ask you about, with a hint for the agent; for a delete the hint names `skills/scratch.sh`,
+whose `new` makes a clean folder in a scratchpad and whose `rm` deletes only inside one or a mktemp
+folder.
 
 | File | Purpose |
 |---|---|
@@ -231,7 +234,8 @@ skills/
   start, save, load, park, done, sweep, decide, trap (the task cycle),
   check, comment-style, test-style, spec, ask, setup,
   michael (files an issue on the config repo from any folder)
-  resolve.sh, env-lib.sh, read.sh, task.sh, traps.sh, blockers.sh (shared by the skill scripts),
+  resolve.sh, setup_refuse.sh, env-lib.sh, read.sh, task.sh, traps.sh, blockers.sh (shared by the skill scripts),
+  scratch.sh (a clean scratch folder, or a delete in one, that the command guard lets through),
   test.sh, test-lib.sh
 tests/
   install/tests.sh      install.sh in fake homes, run by skills/test.sh
@@ -243,8 +247,9 @@ tests/
 cd <clone> && bash hooks/test.sh && bash skills/test.sh
 ```
 
-`hooks/test.sh` builds throwaway repos in every project shape under a fake `HOME`; `skills/test.sh`
-runs each `skills/<skill>/tests.sh` against the scripts beside it, and `tests/install/tests.sh`
+`hooks/test.sh` builds throwaway repos in every project shape, with a fixture config dir and a fake
+`HOME` for the cases that read one; `skills/test.sh` runs each `skills/<skill>/tests.sh` against the
+scripts beside it, and `tests/install/tests.sh`
 against `install.sh` in fake homes. Both print a `passed= failed=`
 summary and exit 1 on any failure.
 

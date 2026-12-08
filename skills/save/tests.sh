@@ -51,8 +51,8 @@ check "lite: bad input and a full setup write nothing, exit 1" "BAD INPUT: the L
 # --- state.sh: a work/issues.md entry the plan names is removed once a merge commit holds the branch
 issues_section() {
 proj "$TMP/pi" 'PEOPLE=solo' 'TRACKER_CLI=gh' 'TRACKER_FIRST=no'
-printf '# Issues\n\n## Parked: noticed\n\n### <what was noticed>\n\n### Other finding\n- x\n\n### help.txt shows "no file given" twice\n- y\n' > "$TMP/pi/.claude/work/issues.md"
-printf '# Plan: Fix the text\n\nFrom the Parked entry "help.txt shows\n'"'"'no file given'"'"' twice". No other finding is in scope.\n\n- [x] Create branch `fix-text`\n' > "$TMP/pi/.claude/work/current/plan.md"
+printf '# Issues\n\n### Loose note\n- z\n\n## Parked: noticed\n\n### <what was noticed>\n\n### Other finding\n- x\n\n### help.txt shows "no file given" twice\n- y\n' > "$TMP/pi/.claude/work/issues.md"
+printf '# Plan: Fix the text\n\nFrom the Parked entry "help.txt shows\n'"'"'no file given'"'"' twice". No other finding is in scope. Then "Loose note".\n\n- [x] Create branch `fix-text`\n' > "$TMP/pi/.claude/work/current/plan.md"
 git -C "$TMP/pi" branch fix-text
 # guards: merged_by falls back to ancestry, calls untouched work merged, and the save deletes an open finding (safety)
 check "planlib: a branch with no commits of its own is not merged" "" "$(pl merged_by "$TMP/pi" fix-text)"
@@ -62,7 +62,10 @@ git -C "$TMP/pi" merge -q --no-ff -m merge fix-text
 named() { (cd "$TMP/pi" && run_skill_env save state) | sed -n '/^== work\/issues.md entries the plan names$/,/^== /p' | sed '1d;$d'; }
 # guards: the plan-named Parked entry is not matched across quotes, wrapping and case, and is left for /done (bit);
 # or a short title the plan only mentions in passing ("other finding") is deleted as done (safety)
-check "state named: merged by a merge commit, remove" "10: help.txt shows \"no file given\" twice (Parked) -> remove it in this save: fix-text is merged into main in $TT/pi (merge $(git -C "$TMP/pi" rev-parse --short=7 HEAD))" "$(named)"
+# guards: an entry above the first tier heading is dropped, its empty tier merged away by a read split on tabs, and is left for /done (platform: a bash read with IFS set to tab merges empty TSV fields)
+why="remove it in this save: fix-text is merged into main in $TT/pi (merge $(git -C "$TMP/pi" rev-parse --short=7 HEAD))"
+check "state named: merged by a merge commit, remove" "3: Loose note -> $why
+13: help.txt shows \"no file given\" twice (Parked) -> $why" "$(named)"
 }
 
 # --- commit.sh on a shared project: only the owner's work/ is committed
@@ -72,9 +75,11 @@ printf 'test@example.com alice Alice\nbob@example.com bob Bob\n' > "$TMP/sh2/.cl
 mkdir -p "$TMP/sh2/.claude/work/alice/current" "$TMP/sh2/.claude/work/bob/current"
 printf '# Plan: A\n' > "$TMP/sh2/.claude/work/alice/current/plan.md"; printf '# Plan: B\n' > "$TMP/sh2/.claude/work/bob/current/plan.md"
 printf '# Decisions\n' > "$TMP/sh2/.claude/work/decisions.md"; echo stray > "$TMP/sh2/.claude/stray.md"
+git -C "$TMP/sh2/.claude" add work/bob/current/plan.md
 out="$(cd "$TMP/sh2" && MSG="alice only" run_skill_env save commit)"
-# guards: another owner's directory, a stray file or owners.txt enters a shared save's commit (safety: save/SKILL.md never write another owner's work/)
-check "commit shared: the save line; only the owner's work/ and work/*.md committed" "1|work/alice/current/plan.md work/decisions.md" "$(has '^save: [0-9a-f]{7,}$' "$out")|$(git -C "$TMP/sh2/.claude" show --name-only --format= HEAD | sort | paste -sd' ')"
+# guards: another owner's directory, staged beforehand or not, a stray file or owners.txt enters a shared save's commit (safety: save/SKILL.md never write another owner's work/)
+check "commit shared: the save line; only the owner's work/ and work/*.md committed" "1|work/alice/current/plan.md work/decisions.md|work/bob/current/plan.md" "$(has '^save: [0-9a-f]{7,}$' "$out")|$(git -C "$TMP/sh2/.claude" show --name-only --format= HEAD | sort | paste -sd' ')|$(git -C "$TMP/sh2/.claude" diff --cached --name-only)"
+git -C "$TMP/sh2/.claude" reset -q -- work/bob
 mkdir -p "$TMP/sh2/.claude/local"; printf '# Save\n\n- **Step 8, Commit the docs repo.** Replace the step.\n' > "$TMP/sh2/.claude/local/save.md"
 echo more >> "$TMP/sh2/.claude/work/alice/current/plan.md"
 out="$(cd "$TMP/sh2" && MSG=x run_skill_env save commit; echo "rc=$?")"
@@ -112,9 +117,9 @@ before="$(md5sum < "$PL")"
 out="$(PLAN="$PL" MATCH='e' MARK=x run_skill_env save edit)"; rc=$?
 # guards: edit.sh ticks a task on a guess, a false [x], or changes the plan on a refusal (safety: save/SKILL.md routes NO MATCH and AMBIGUOUS)
 check "edit: AMBIGUOUS lists the candidates, NO MATCH, both exit 1 and change nothing" "AMBIGUOUS: 4 task lines in $PL hold 'e'; nothing changed|  3:- [ ] Create branch \`x\`|1|NO MATCH: no task line in $PL holds 'Open questions'; nothing changed|1|$before" "$(head -n2 <<<"$out" | paste -sd'|')|$rc|$( (PLAN="$PL" MATCH='Open questions' MARK=x run_skill_env save edit; echo "$?") | paste -sd'|')|$(md5sum < "$PL")"
-printf '# Plan: Y\n\n1. [ ] First\n2. [ ] Second\n' > "$TMP/lf-plan.md"
-# guards: the rewrite writes CRLF into an LF plan, or misindents under a numbered task (platform: an LF file gaining CRs)
-check "edit: an LF plan stays LF; numbered tasks mark and append" "MARKED 4: 2. [x] Second|kept: LF line endings|4 0|APPENDED 4:    Result: ok" "$(PLAN="$TMP/lf-plan.md" MATCH=Second MARK=x run_skill_env save edit | paste -sd'|')|$(crs "$TMP/lf-plan.md")|$(PLAN="$TMP/lf-plan.md" MATCH=First APPEND='Result: ok' run_skill_env save edit | head -n1)"
+printf '# Plan: Y\n\n1. [ ] First\n2. [ ] Second C:\\dir\n' > "$TMP/lf-plan.md"
+# guards: the rewrite writes CRLF into an LF plan, or misindents under a numbered task, or a MATCH naming a Windows path finds no task because awk -v ate its backslashes (platform: an LF file gaining CRs)
+check "edit: an LF plan stays LF; numbered tasks mark and append" "MARKED 4: 2. [x] Second C:\\dir|kept: LF line endings|4 0|APPENDED 4:    Result: ok" "$(PLAN="$TMP/lf-plan.md" MATCH='Second C:\dir' MARK=x run_skill_env save edit | paste -sd'|')|$(crs "$TMP/lf-plan.md")|$(PLAN="$TMP/lf-plan.md" MATCH=First APPEND='Result: ok' run_skill_env save edit | head -n1)"
 }
 
 # --- state.sh: one run reports the resolve line, both repos, the plan's branch and the machine stamp

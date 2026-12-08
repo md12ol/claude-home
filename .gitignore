@@ -1,5 +1,5 @@
-# Allowlist. Everything under ~/.claude is ignored unless listed here, because the folder also holds
-# credentials, sessions, caches and app-managed skills (skills/synced/) that must never be tracked.
+# Allowlist. Everything in the clone is ignored unless listed here: ~/.claude/skills links into it, and
+# apps write folders of their own there (skills/synced/, skills/.trash/) that must never be tracked.
 *
 !.gitignore
 !.gitattributes
@@ -22,6 +22,7 @@
 !skills/*/**
 !skills/*
 skills/synced/
+skills/.trash/
 !agents/
 !agents/**
 __pycache__/

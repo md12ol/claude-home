@@ -5,13 +5,14 @@
 #     SLUG='<slug>' bash slug.sh    # step 1: the slug the argument gave
 #
 # Prints `slug=<slug> from=argument` for SLUG, else planlib.sh's plan_slug:
-# `slug=<slug> from=branch` when the plan names a branch (the name without its <n>- or <owner>_
-# prefix, so 14-add-export gives add-export), else `slug=<slug> from=heading` from the
-# heading's objective (plan_title), or `NO PLAN: <path>` when $WORK_CURRENT has no plan.md. The
-# slug is lowercase [a-z0-9-]. When its archive directory (archive.sh's: work/archive/<YYYY-MM>_<slug>, or the slug
-# itself when it carries its year-month) exists, `TAKEN: <dir> exists; slug=<slug>-<n>` follows,
-# the first <n> from 2 whose directory is free: that is the slug to archive under. A slug planlib's
-# slug_ok refuses (a path, `..`, a space, an empty heading) gets `BAD SLUG: ...` instead.
+# `slug=<slug> from=branch` when the plan names a branch (the name without its <n>- prefix, or its
+# <owner>_ prefix where BRANCH_PATTERN has one, so 14-add-export gives add-export), else
+# `slug=<slug> from=heading` from the heading's objective (plan_title), or `NO PLAN: <path>` when
+# $WORK_CURRENT has no plan.md. The slug is lowercase [a-z0-9-]. When its archive directory
+# (archive.sh's: work/archive/<YYYY-MM>_<slug>, or the slug itself when it carries its year-month)
+# exists, `TAKEN: <dir> exists; slug=<slug>-<n>` follows, the first <n> from 2 whose directory is
+# free: that is the slug to archive under. A slug planlib's slug_ok refuses (a path, `..`, a
+# space, an empty heading) gets `BAD SLUG: ...` instead.
 set -uo pipefail
 # shellcheck source=../env-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../env-lib.sh"

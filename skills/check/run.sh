@@ -346,7 +346,7 @@ if [[ -n "${CLAUDE_DIR:-}" && -n "${WORK_CURRENT:-}" && -f "$plan" ]]; then
         function flush() { if (item != "") print "plan: " item " | " (vb != "" ? vb : "(no Verify by)"); item = ""; vb = "" }
         /^[[:space:]]*([-*]|[0-9]+\.) \[.\] / {
             flush()
-            if ($0 ~ /\[~\]/) {
+            if ($0 ~ /^[[:space:]]*([-*]|[0-9]+\.) \[~\] /) {
                 item = $0; sub(/^[[:space:]]*([-*]|[0-9]+\.) \[~\] +/, "", item)
                 sub(/ *\(unverified since [0-9-]+\)/, "", item); any = 1
             }

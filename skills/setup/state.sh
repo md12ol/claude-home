@@ -42,11 +42,13 @@ if [[ -d "$here/../research-desk" ]]; then
     d="$(sed -n 's/^desk: *//p' "$rules" 2>/dev/null | head -n 1 | tr -d '\r')"
     if [[ -z "$d" ]]; then echo "desk: none (no desk: line in $(tool_path "$rules"))"
     else
-        x="${d/#\~/$HOME}"; miss=""; [[ -d "$x" ]] || miss="; no such folder"
+        # No pattern substitution: its replacement would read an & in the home folder's name as the match.
+        x="$d"; [[ "$x" != '~/'* ]] || x="$HOME/${x#\~/}"
+        miss=""; [[ -d "$x" ]] || miss="; no such folder"
         echo "desk: $d (in $(tool_path "$rules")$miss)"
     fi
     [[ -z "${RD_DESK:-}" ]] || echo "RD_DESK: $RD_DESK (wins over the desk: line)"
-    dk="${RD_DESK:-$d}"; dk="${dk/#\~/$HOME}"
+    dk="${RD_DESK:-$d}"; [[ "$dk" != '~/'* ]] || dk="$HOME/${dk#\~/}"
     if [[ -n "$dk" && -f "$dk/rules.md" ]]; then
         f="$(awk '/<!--/ { c = 1 }
             !c && /^- The desk opens pages direct to the PDF/ { print "direct"; exit }

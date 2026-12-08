@@ -27,11 +27,14 @@ printf '%s\r\n' "$FAKE_VIS"
 EOF
 chmod +x "$TMP/bin/gh"
 repo "$TMP/conf" >/dev/null && git -C "$TMP/conf" remote add origin git@github.com:acme/conf.git
-rv() { (cd "$TMP" && env HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/none" CLAUDE_REPO="$TMP/conf" PATH="$TMP/bin:$PATH" FAKE_VIS="$1" SEARCH='' bash "$ROOT_DIR/skills/michael/repo.sh" 2>&1 | sed -n 2p); }
+rv() { [[ -z "${2:-}" ]] || git -C "$TMP/conf" remote set-url origin "$2"; (cd "$TMP" && env HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/none" CLAUDE_REPO="$TMP/conf" PATH="$TMP/bin:$PATH" FAKE_VIS="$1" SEARCH='' bash "$ROOT_DIR/skills/michael/repo.sh" 2>&1 | sed -n '1s/ dir=.*//p;2p' | paste -sd' '); }
 # guards: a public or unreadable config repo read as private, so the draft carries the reporter's
 # project names and commands into a public issue (safety; contract: michael/SKILL.md step 2 branches
 # on visibility=), or a gh failure turned into a STOP; a CR from gh kept in the answer (platform:
-# Windows gh). One run per gh answer.
-check "repo: visibility from gh, unknown when gh fails" "visibility=public|visibility=private|visibility=unknown" \
-    "$(rv PUBLIC)|$(rv PRIVATE)|$(rv '')"
+# Windows gh); an ssh:// or trailing-slash GitHub origin stopped as no GitHub origin (contract:
+# michael/SKILL.md step 1 takes the repo from the repo= line). One run per gh answer, each on
+# another form of the origin.
+check "repo: visibility from gh, unknown when gh fails; the scp, ssh:// and trailing-slash origins named" \
+    "repo=acme/conf visibility=public|repo=acme/conf visibility=private|repo=acme/conf visibility=unknown" \
+    "$(rv PUBLIC)|$(rv PRIVATE ssh://git@github.com/acme/conf.git)|$(rv '' https://github.com/acme/conf/)"
 summary

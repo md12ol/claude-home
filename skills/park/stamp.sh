@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Stamps $WORK_CURRENT/handoff.md for /park; move.sh calls it. With BLOCKED and SLUG set, writes
 # the line `**Blocked on:** <BLOCKED>. Resume with \`/load <SLUG>\`.` right under the heading, or
-# under a `**Machine:**` line in the first three lines (replacing any earlier Blocked on: line),
-# keeping the file's line ending, and prints it. Always turns the first `**Machine:**` line's
-# ` saved <YYYY-MM-DD HH:MM> ` into ` parked <now> ` (the MACHINES=multi stamp; a file without one is
-# left alone), so no session types the time. Without BLOCKED it prints nothing.
+# under a `**Machine:**` line in the first three lines (replacing any earlier Blocked on:
+# paragraph, bold or plain), keeping the file's line ending, and prints it. Always turns the first
+# `**Machine:**` line's ` saved <YYYY-MM-DD HH:MM> ` into ` parked <now> ` (the MACHINES=multi
+# stamp; a file without one is left alone), so no session types the time. Without BLOCKED it prints
+# nothing.
 #
 #     SLUG=<slug> BLOCKED="<the event that unblocks it>" bash stamp.sh      # from the project
 set -uo pipefail
@@ -19,21 +20,35 @@ if [[ -n "${BLOCKED:-}" ]]; then
     line="**Blocked on:** ${BLOCKED%.}. Resume with \`/load $SLUG\`."
     eol=$'\n'; [[ $(tr -cd '\r' < "$h" | wc -c) -gt 0 ]] && eol=$'\r\n'
     tmp="$(mktemp)"
-    awk -v line="$line" -v eol="$eol" '
+    # The line comes through the environment, since awk -v eats backslashes. The result goes back
+    # through cat: a mv would give the handoff the temp file's owner-only mode and replace a
+    # symlink.
+    PARK_LINE="$line" awk -v eol="$eol" '
+        BEGIN { line = ENVIRON["PARK_LINE"] }
         { sub(/\r$/, ""); L[NR] = $0 }
         END {
             ins = 1
             for (i = 2; i <= 3 && i <= NR; i++) if (L[i] ~ /^\*\*Machine:\*\*/) ins = i
+            # An earlier paragraph goes whole, bold or plain, wrapped lines too: it ends where
+            # blocked_on in planlib.sh stops reading one.
             for (i = 1; i <= NR; i++) {
-                if (L[i] ~ /^\*\*Blocked on:\*\*/) continue
-                printf "%s%s", L[i], eol
+                if (L[i] ~ /^(\*\*)?Blocked on:/) old = 1
+                else if (old && (L[i] == "" || L[i] ~ /^(\*\*|#|- )/)) old = 0
+                skip[i] = old
+            }
+            for (i = 1; i <= NR; i++) {
+                # The blank after a removed paragraph goes too when the line before it was blank.
+                if (!skip[i] && !(L[i] == "" && blank && skip[i - 1])) { printf "%s%s", L[i], eol; blank = (L[i] == "") }
                 if (i == ins) {
-                    printf "%s%s", line, eol
-                    if (i < NR && L[i + 1] !~ /^[[:space:]]*$/ && L[i + 1] !~ /^\*\*Blocked on:\*\*/) printf "%s", eol
+                    printf "%s%s", line, eol; blank = 0
+                    j = i + 1; while (j <= NR && skip[j]) j++
+                    if (j <= NR && L[j] !~ /^[[:space:]]*$/) { printf "%s", eol; blank = 1 }
                 }
             }
             if (NR < 1) printf "%s%s", line, eol
-        }' "$h" > "$tmp" && mv "$tmp" "$h"
+        }' "$h" > "$tmp" && cat "$tmp" > "$h" ||
+        { rm -f "$tmp"; echo "STAMP FAILED: the Blocked on line of $(tool_path "$h") was not written"; exit 1; }
+    rm -f "$tmp"
     echo "$line"
 fi
 now="$(date '+%Y-%m-%d %H:%M')"

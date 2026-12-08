@@ -81,7 +81,7 @@ else
                 rm -f "$f.tmp"; echo "promoted: $TITLE"; echo "NOT MOVED: in both files; $(tool_path "$f") could not be rewritten, so remove the entry there with the Edit tool"
             fi
         fi
-        git -C "$CLAUDE_DIR" diff --stat -- work/
+        git -C "$CLAUDE_DIR" diff --stat -- work/ 2>/dev/null
         ! private_tracked "$g" || git -C "${g%/*}" diff --stat -- traps.md
         global_note "$g"
     fi

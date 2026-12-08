@@ -18,9 +18,10 @@ E="$TMP/none/.claude"; mkdir -p "$E/work/issues"
 printf '# Plan: #4 Thing\n' > "$E/work/current/plan.md"; printf '# Next session\r\n\r\nbody\r\n' > "$E/work/current/handoff.md"
 printf '# #4 Thing\r\nStatus: open | Created: 2026-10-01\r\n\r\n## Log\r\n- 2026-10-01: Created\r\n' > "$E/work/issues/4-thing.md"
 git -C "$E" add -A; git -C "$E" commit -q -m "Save: the task"
-mv1 "$TMP/none" beta 'the vendor ships 2.0.' 'vendor 2.0'
+mv1 "$TMP/none" beta 'the vendor ships C:\new\table 2.0.' 'vendor 2.0'
 # guards: issue logging with TRACKER_CLI=none breaks, or its line is left out of the park commit (contract: park/SKILL.md step 3 LOGGED)
-check "move: TRACKER_CLI=none logs the issue, in the park commit" "1|" "$(has '^LOGGED: work/issues/4-thing.md$' "$out")|$(git -C "$E" status --short)"
+# guards: a blocker naming a Windows path reaches the handoff or the issue log through awk -v, which turns its backslashes into line breaks and tabs (contract: skills/task.sh and load/unpark.sh print the Blocked on paragraph)
+check "move: TRACKER_CLI=none logs the issue, in the park commit" "1||11" "$(has '^LOGGED: work/issues/4-thing.md$' "$out")|$(git -C "$E" status --short)|$(grep -cF 'ships C:\new\table 2.0' "$E/work/parked/beta/handoff.md")$(grep -cF 'ships C:\new\table 2.0' "$E/work/issues/4-thing.md")"
 }
 
 # In the config repo the skill is called as `bash skills/park/move.sh`: a relative $0 must still
@@ -83,16 +84,18 @@ D="$TMP/solo/.claude"
 pc "$TMP/solo" stamp
 # guards: the path loses tool_path and reads /tmp/..., which the Write tool cannot open (bit)
 check "stamp: NO HANDOFF at a path the Write tool opens" "NO HANDOFF: $TT/solo/.claude/work/current/handoff.md" "$out"
-printf '# Handoff\n\n**Machine:** box - saved 2026-10-19 10:00 - abc1234\n\nsaved again: a saved word in the body stays.\n' > "$D/work/current/handoff.md"
+printf '# Handoff\n\n**Machine:** box - saved 2026-10-19 10:00 - abc1234\nBlocked on: the vendor ships 2.0\nand answers ticket 41. Resume with `/load old`.\n\nsaved again: a saved word in the body stays.\n' > "$D/work/current/handoff.md"
+ino="$(ls -i "$D/work/current/handoff.md")"
 SLUG=tidy BLOCKED='PR #7 merged' pc "$TMP/solo" stamp
 SLUG=tidy BLOCKED='PR #8 merged.' pc "$TMP/solo" stamp
-# guards: the stamp lands off the Machine line, is duplicated by a second stamp, rewrites a saved in the body, or keeps the save's time (contract: skills/load/machine.sh reads Machine, skills/task.sh reads Blocked on; bit)
+# guards: the stamp lands off the Machine line, is duplicated by a second stamp, leaves an earlier plain or wrapped paragraph for task.sh to join to the new one, rewrites a saved in the body, keeps the save's time, or moves a temp file over the handoff, which takes that file's owner-only mode and turns a symlinked handoff into a copy (contract: skills/load/machine.sh reads Machine, skills/task.sh reads Blocked on; bit)
 check "stamp: twice, one Blocked on under the Machine line parked now, the body intact" "# Handoff
 
 **Machine:** box - parked $(date +%Y-%m-%d) T - abc1234
 **Blocked on:** PR #8 merged. Resume with \`/load tidy\`.
 
-saved again: a saved word in the body stays." "$(sed -E 's/(parked [0-9-]+) [0-9]{2}:[0-9]{2} /\1 T /' "$D/work/current/handoff.md")"
+saved again: a saved word in the body stays.
+$ino" "$(sed -E 's/(parked [0-9-]+) [0-9]{2}:[0-9]{2} /\1 T /' "$D/work/current/handoff.md"; ls -i "$D/work/current/handoff.md")"
 printf '# Handoff\r\n\r\n**Where:** x\r\n' > "$D/work/current/handoff.md"
 SLUG=tidy BLOCKED='a thing' pc "$TMP/solo" stamp
 # guards: the edit goes through sed -i or LF output and turns a CRLF handoff to LF (platform: sed -i and an LF rewrite turn a CRLF file LF)

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the /load scripts (resolve, read, unpark, machine) and the shared task.sh, read.sh,
-# traps.sh and env-lib.sh against fixtures of every shape; sweep/tests.sh covers resolve.sh's verdicts.
+# traps.sh, env-lib.sh and scratch.sh against fixtures of every shape; sweep/tests.sh covers
+# resolve.sh's verdicts.
 . "$(dirname "${BASH_SOURCE[0]}")/../test-lib.sh"
 # A fake HOME whose .claude/hooks are the hooks under test, so the scripts resolve through them and
 # the real ~/.claude is never consulted.
@@ -96,7 +97,8 @@ yes park eta" "$([[ "$(head -1 <<<"$out")" == "pull: failed ("?*")" ]] && echo y
 $(sed -n '2,$p' <<<"$out")
 $([[ -f "$M/.claude/work/parked/eta/plan.md" ]] && echo yes) $(git -C "$M/.claude" log -1 --format=%s)"
 git -C "$M/.claude" switch -q -c side
-side="$(ld "$M" unpark SLUG=eta | sed -n 2p)"
+printf '*.log\n' >> "$M/.claude/.git/info/exclude"; printf 'log\n' > "$M/.claude/work/current/run.log"
+side="$(ld "$M" unpark SLUG=eta LEFTOVERS=park | sed -n 3p)"
 git -C "$M/.claude" rm -q -r work/current; git -C "$M/.claude" commit -q -m "clear current"
 mkdir -p "$M/.claude/work/parked/iota"; printf '# Plan: iota\n' > "$M/.claude/work/parked/iota/plan.md"
 printf '# Handoff\n\n**Machine:** box - parked 2026-11-18 10:00 - abc1234\n\n**Blocked on:** #9\n' > "$M/.claude/work/parked/iota/handoff.md"
@@ -104,6 +106,8 @@ git -C "$M/.claude" add -A; git -C "$M/.claude" commit -q -m "park iota"
 printf '#!/bin/sh\necho "hook says no" >&2\nexit 1\n' > "$M/.claude/.git/hooks/pre-commit"; chmod +x "$M/.claude/.git/hooks/pre-commit"
 out="$(ld "$M" unpark SLUG=iota; echo "rc=$?")"; rm "$M/.claude/.git/hooks/pre-commit"
 # guards: an unpark pushed from a branch another machine never reads (bit);
+# or leftovers the docs repo ignores, with nothing to stage, fail the commit's pathspec and so
+# every unpark over them (bit);
 # or a failed commit leaves the task half moved, staged and unstamped,
 # so a rerun finds no parked task (safety)
 check "unpark: off main not pushed; a refused commit rolls back to parked, stamp and index as before" \
@@ -129,7 +133,9 @@ tmp.rs:1:// TEMPORARY (until 5 lands)" "$(sed -n '/^== TEMPORARY markers$/,/^== 
 printf '# Plan: #5 Feat\n\n## Tasks\n- [ ] Create branch `5-feat`\n' > "$WP/.claude/work/current/plan.md"
 check "worktree: from the main checkout, the plan branch's worktree" 1 "$(has "^== $TT/wtp-wt \(5-feat\)$" "$(ld "$WP" read SLUG=)")"
 git -C "$WP" branch 6-x; git -C "$WP" worktree add -q "$TMP/wtp-6" 6-x
-printf 'TEMPORARY (6)\n' > "$TMP/wtp-6/m.rs"; git -C "$TMP/wtp-6" add m.rs; git -C "$TMP/wtp-6" commit -q -m m; git -C "$WP" worktree remove "$TMP/wtp-6"
+printf 'TEMPORARY (6)\n' > "$TMP/wtp-6/m.rs"; git -C "$TMP/wtp-6" add m.rs; git -C "$TMP/wtp-6" commit -q -m m
+# The folder is deleted behind git's back: git still lists the worktree, and its branch is read all the same.
+rm -r "$TMP/wtp-6"
 printf '# Plan: #6 X\n\n## Tasks\n- [ ] Create branch `6-x`\n' > "$WP/.claude/work/current/plan.md"
 check "worktree: a plan branch with no worktree, markers grepped on the branch" "-- $TT/wtp (branch 6-x, committed)
 6-x:m.rs:1:TEMPORARY (6)" "$(sed -n '/^== TEMPORARY markers$/,/^== docs repo status$/p' <<<"$(ld "$WP" read SLUG=)" | sed '1d;$d')"
@@ -208,6 +214,13 @@ pr #9004 fix by bob (Bob B) in acme/x: Fix" "$(sed -n '/^== collaborators$/,/^==
 # guards: a failing gh drops the pull requests silently, so the report reads as none (contract: load
 # SKILL.md step 2)
 check "read shared: a failing gh says so in one line" "pull requests: acme/x: gh failed (HTTP 401: Bad credentials)" "$(grep '^pull requests: ' <<<"$(ld "$TMP/shared" read SLUG= PATH="$TMP/ldbin:$PATH" FAKE_GH_FAIL=1)")"
+printf 'PEOPLE=shared\nTRACKER_CLI=gh\nTRACKER_REPO=acme/x\nBRANCH_PATTERN="<n>-<slug>"\n' > "$TMP/shared/.claude/project.conf"; env_forget
+# guards: an owner with no branch prefix loses the name from every pull request line, the empty
+# field merged away by a read split on tabs; one more run, since the prefix is empty only under a
+# BRANCH_PATTERN without <owner> (platform: a bash read with IFS set to tab merges empty TSV fields)
+check "read shared: a BRANCH_PATTERN naming no owner still names the owner of a pull request" "branches: not read (BRANCH_PATTERN '<n>-<slug>' names no <owner>)
+pr #9002 bob_probe by bob (Bob B) in acme/x: Probe
+pr #9004 fix by bob (Bob B) in acme/x: Fix" "$(sed -n '/^== collaborators$/,/^== /p' <<<"$(ld "$TMP/shared" read SLUG= PATH="$TMP/ldbin:$PATH")" | sed '1d;$d')"
 }
 
 # --- a sub-repo project's per-repo root: every script stops there; RepoB has no origin
@@ -227,11 +240,31 @@ check "read: gh issue with repo=NONE makes no call" "== issue #4
 (repo=NONE: no gh call; cd into a sub-repo with an origin)" "$(grep -A1 '^== issue' <<<"$(ld "$R/RepoB" read ISSUE=4)")"
 }
 
+# --- scratch.sh: a path is judged by where it really is, under a temp dir of the fixture's own
+scratch_section() {
+local SR="$TMP/sr" FT PAD MK top="$TMP"
+FT="$SR/ft"; PAD="$FT/claude/s/1/scratchpad"; MK="$FT/tmp.Ab12Cd34Ef"
+mkdir -p "$PAD/job/a/deep" "$PAD/keep" "$MK/t" "$FT/other/x" "$SR/bin"
+printf x > "$PAD/job/a file"; printf x > "$PAD/keep/f"
+# out leads from the scratchpad to the real temp dir, where the folder this run lives in is a place's root.
+while [[ "${top##*/}" != tmp.* && "$top" == /*/* ]]; do top="${top%/*}"; done
+link "$PAD/keep" "$PAD/lnk"; link "${top%/*}" "$PAD/out"
+# The refusals run with an rm that only records its call: a helper that stops refusing deletes nothing here.
+printf '#!/bin/sh\necho "$*" >> "%s/rm.log"\n' "$SR" > "$SR/bin/rm"; chmod +x "$SR/bin/rm"
+sr() { (cd "$PAD" && TMPDIR="$FT" bash "$ROOT_DIR/skills/scratch.sh" rm "$@" 2>&1; echo "rc=$?"); }
+dry() { (cd "$PAD" && TMPDIR="$FT" PATH="$SR/bin:$PATH" bash "$ROOT_DIR/skills/scratch.sh" rm "$@" 2>&1 | grep -c '^scratch: refused: '); }
+nw() { TMPDIR="$FT" PATH="$SR/bin:$PATH" bash "$ROOT_DIR/skills/scratch.sh" new "$@" 2>&1; }
+# guards: the helper deletes a place's root, the temp dir, a path outside it or in no throwaway place, under a $TMPDIR outside the system temp dir, through a link or a .. climb, or the good half of a list it refuses; the deletes that go show it does not refuse everything; new makes a folder in no throwaway place, under a name that climbs, nests or holds a colon, or hands back one that exists (safety)
+check "scratch: new refuses an empty name, a slash, a colon, a .., an existing folder and a place that is no scratchpad, making none of them, and makes a fresh empty folder and prints it; rm: the scratchpad, the temp dir, a path outside temp or in no throwaway place, a $TMPDIR outside the system temp dir as a temp dir, a link, a path through a link out, a .. climb and a mixed list are refused and delete nothing; a folder and a file below the scratchpad and one in a mktemp folder go, a missing path is passed over" \
+    "6|made|1 1 1 1 1 1 1 1|1|no rm|f|rc=0||" \
+    "$({ for a in "" a/b a:b .. keep; do nw "$PAD" "$a"; done; nw "$FT/other" fresh; } | grep -c '^scratch: refused: ')|$(p="$(nw "$PAD" fresh)" && [[ "$p" -ef "$PAD/fresh" && -z "$(ls -A "$PAD/fresh")" && ! -e "$FT/other/fresh" && ! -e "$PAD/a:b" ]] && echo made)|$(for a in "$PAD" "$FT" /dev/null "$FT/other/x" lnk "out/${top##*/}" job/../../../.. "keep|$FT/other/x"; do IFS='|' read -r -a l <<<"$a"; dry "${l[@]}"; done | paste -sd' ')|$(cd "$PAD" && TMPDIR=/ PATH="$SR/bin:$PATH" bash "$ROOT_DIR/skills/scratch.sh" rm /usr 2>&1 | grep -c 'is under no temp dir$')|$([[ -e "$SR/rm.log" ]] && cat "$SR/rm.log" || echo 'no rm')|$(ls -A "$PAD/keep")|$(sr job/a "$PAD/job/a file" "$MK/t/" "$PAD/none")|$(ls -A "$PAD/job")|$(ls -A "$MK")"
+}
+
 # --- resolve.sh
 # The first proj builds the fixture template, which the jobs would otherwise race to build.
 proj "$TMP/solo" 'PEOPLE=solo' 'TRACKER_CLI=none'
 proj "$TMP/shared" 'PEOPLE=shared'
-par lite_section; par caps_section; par pull_section; par worktree_section; par envlib_section; par shared_section; par root_section
+par lite_section; par caps_section; par pull_section; par worktree_section; par envlib_section; par shared_section; par root_section; par scratch_section
 
 # --- task.sh (load)
 printf '# Plan: #3 Thing\n- [ ] a\n' > "$TMP/solo/.claude/work/current/plan.md"
@@ -278,6 +311,8 @@ mkdir -p "$D/work/parked/delta"
 printf '# Handoff\r\n**Machine:** box - parked 2026-10-19 10:00 - abc1234\r\n**Blocked on:** PR #9\r\nmerged. Resume with `/load delta`.\r\n\r\n**Start here:** x\r\n' > "$D/work/parked/delta/handoff.md"
 printf 'notes\n' > "$D/work/parked/delta/.notes"
 git -C "$D" add work/parked/delta; git -C "$D" commit -q -m "park delta" -- work/parked/delta
+printf '*.log\n' >> "$D/.git/info/exclude"; printf 'log\n' > "$D/work/parked/delta/run.log"
+ino="$(ls -i "$D/work/parked/delta/handoff.md" | awk '{ print $1 }')"
 # guards: the guard goes and the parked files overwrite the current task's (safety)
 # guards: a leftover handoff.md with no plan, untracked, is overwritten by the parked one (bit | safety)
 check "unpark: STOP while current holds a plan.md, or a leftover handoff.md alone; the task stays parked" "STOP: work/current holds a plan.md; /park that task first
@@ -296,16 +331,18 @@ was blocked on: PR #9 merged. Resume with \`/load delta\`.
 == task (none)|work/parked/leftovers-D/handoff.md" \
     "$(starts 'leftovers parked: work/parked/leftovers-' "$out"; sed -n 2,5p <<<"$out")|$(git -C "$D" show --name-only --format= HEAD | grep leftovers | sed 's/leftovers-[0-9-]*/leftovers-D/')"
 git -C "$D" rm -rq -- 'work/parked/leftovers-*'; git -C "$D" commit -q -m drop -- work/parked
-# guards: the unstamp rewrites a CRLF handoff as LF, or a dotfile stays and rmdir fails mid-unpark
-# (platform: sed -i LF rewrite | bit)
-check "unpark: stamp taken off, CRLF kept, dotfiles moved" "$(printf '# Handoff\r\n**Machine:** box - saved 2026-10-19 10:00 - abc1234\r\n\r\n**Start here:** x\r\n')|moved" "$(cat "$D/work/current/handoff.md")|$([[ -f "$D/work/current/.notes" && ! -e "$D/work/parked/delta" ]] && echo moved)"
+# guards: the unstamp rewrites a CRLF handoff as LF, or a dotfile stays and rmdir fails mid-unpark,
+# or a file the docs repo ignores, which git mv refuses, fails every unpark of its task, or the
+# unstamp moves a temp file over the handoff, which takes that file's owner-only mode and turns a
+# symlinked handoff into a copy (platform: sed -i LF rewrite | bit)
+check "unpark: stamp taken off, CRLF kept, dotfiles moved" "$(printf '# Handoff\r\n**Machine:** box - saved 2026-10-19 10:00 - abc1234\r\n\r\n**Start here:** x\r\n')|moved|$ino" "$(cat "$D/work/current/handoff.md")|$([[ -f "$D/work/current/.notes" && -f "$D/work/current/run.log" && ! -e "$D/work/parked/delta" ]] && echo moved)|$(ls -i "$D/work/current/handoff.md" | awk '{ print $1 }')"
 # guards: read.sh carries on reading after an unpark STOP (contract: load SKILL.md unpark step)
 check "read: a failed unpark reads nothing" "STOP: no parked task 'nope'; parked: beta
 rc=1" "$(ld "$TMP/solo" read SLUG=nope; echo "rc=$?")"
-rm -f "$D/work/current/handoff.md" "$D/work/current/.notes"
+rm -f "$D/work/current/handoff.md" "$D/work/current/.notes" "$D/work/current/run.log"
 
 # --- read.sh (through load/read.sh)
-printf '# Plan: #3 Thing\n## Tasks\n- [x] done\n      Verify by: x\n- ~~struck~~\n- [ ] a\n      Verify by: y\n## Open questions\n- [x] kept\n' > "$D/work/current/plan.md"
+printf '# Plan: #3 Thing\n## Tasks\n- [x] done\n      Verify by: x\n- ~~struck~~\n1. [x] numbered\n- [ ] a\n      Verify by: y\n## Open questions\n- [x] kept\n' > "$D/work/current/plan.md"
 mkdir -p "$D/work/issues"; printf '# #3 Thing\nStatus: open | Created: 2026-10-22\n' > "$D/work/issues/3-thing.md"
 printf '# Traps\n\n### <template>\n\n### One\n\n### Two\n' > "$D/work/traps.md"
 out="$(ld "$TMP/solo" read SLUG= CLAUDE_CONFIG_DIR="$C")"
@@ -334,20 +371,22 @@ applying: 2
 == work/traps.md (last 40 lines)
 ### One
 ### Two" "$(grep -E '^(== |project traps:|global:|### (One|Two|Everywhere|Here|Elsewhere)$|applying:)' <<<"$out")"
-# guards: the cap drops an open item, an open question or a heading, or the full: file loses the
-# done items it cut (contract: load/SKILL.md step 2 full: line)
+# guards: the cap drops an open item, an open question or a heading, keeps a done item of a
+# numbered list, or the full: file loses the done items it cut (contract: load/SKILL.md step 2 full: line)
 check "read: plan capped to open items, the full: file whole" "# Plan: #3 Thing
 ## Tasks
 - [ ] a
       Verify by: y
 ## Open questions
 - [x] kept
-(2 done or struck items not shown: they are in the full: file)
+(3 done or struck items not shown: they are in the full: file)
 1" "$(sed -n '/^== work\/current\/plan.md$/,/^== issue/p' <<<"$out" | sed '1d;$d'; has '^      Verify by: x$' "$(cat "$(sed -n 's/^full: //p' <<<"$out")")")"
 rm -r "$D/work/issues" "$D/work/traps.md"
 
 # --- machine.sh, and read.sh's machine section
-H="$(hostname)"
+# A fake hostname with a dotted full name, since Git Bash's own has no short form to differ from.
+mkdir -p "$TMP/hbin"; printf '#!/bin/sh\n[ "$1" = -s ] && echo here || echo here.example.com\n' > "$TMP/hbin/hostname"; chmod +x "$TMP/hbin/hostname"
+PATH="$TMP/hbin:$PATH"; H=here
 sha="$(git -C "$TMP/solo" rev-parse --short HEAD)"
 printf '# Handoff\n\n**Machine:** box - saved 2026-10-19 10:00 - %s\n' "$sha" > "$D/work/current/handoff.md"
 mout="$(ld "$TMP/solo" machine)"
@@ -358,6 +397,7 @@ printf '# Handoff\n\n**Machine:** box - saved 2026-10-19 10:00 - %s\n' "$osha" >
 behind="$(ld "$TMP/solo" machine | sed -n 2p)"; git -C "$TMP/solo" remote remove origin
 # guards: the code-repo history lookup breaks (contract: load SKILL.md step 2); or a commit pushed from
 # another machine and not yet fetched reads as DIVERGED, a STOP that a fetch would clear (contract: load SKILL.md step 2 BEHIND)
+# guards: this machine is named in full where its own stamp carries the short name, and /load reports the save as another machine's (contract: load SKILL.md step 2 names a different machine)
 check "machine: SHA in the code repo's history; one only on origin is BEHIND after a fetch" "**Machine:** box - saved 2026-10-19 10:00 - $sha  (this machine: $H)
 SHA $sha in history (code repo)|BEHIND: $osha is on origin but not in this checkout (code repo, fetched now): pull it before working" "$mout|$behind"
 dsha="$(git -C "$D" rev-parse --short HEAD)"
@@ -377,5 +417,5 @@ STOP: DIVERGED: the handoff's stamp is 'box - saved 2026-10-19 10:00 - 0123abc';
 rc=1" "$(sed -n '/^== machine$/,$p' <<<"$out" | tail -n +2)"
 printf 'PEOPLE=solo\nTRACKER_CLI=none\n' > "$D/project.conf"; env_forget
 
-par_collect lite_section caps_section pull_section worktree_section envlib_section shared_section root_section
+par_collect lite_section caps_section pull_section worktree_section envlib_section shared_section root_section scratch_section
 summary

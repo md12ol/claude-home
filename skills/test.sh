@@ -7,6 +7,8 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 S="$(cd "$here/../hooks" && pwd)"
 top="$(mktemp -d)"
+[[ -n "$top" && -d "$top" ]] || { echo "no temp dir" >&2; exit 1; }
+trap 'rm -rf -- "$top"' EXIT
 total_pass=0 total_fail=0 skills=()
 # tests/<name>/tests.sh (install.sh's) and private/tests.sh run as more "skills", named by their
 # folder; the second is a clone's own, where its private/ folder holds one.
@@ -34,7 +36,10 @@ for sk in "${skills[@]}"; do
     [[ -n "$p" && -n "$f" ]] || { echo "FAIL $sk: stopped before its summary line (exit $rc)"; f=1; p=0; }
     total_pass=$((total_pass + p)); total_fail=$((total_fail + f))
 done
-rm -rf -- "$top"
+for w in "$@"; do
+    hit=0; for sk in "${skills[@]}"; do [[ "$sk" == "$w" ]] && hit=1; done
+    [[ $hit -eq 1 ]] || { echo "FAIL no tests.sh named $w"; total_fail=$((total_fail + 1)); }
+done
 # -U: Git Bash's grep strips CRs from what it reads without it. $'\r' expands to nothing inside
 # "$(...)", so it goes in through cr.
 cr=$'\r'; crlf="$(grep -lU "$cr" "$here"/*/*.sh "$here"/*.sh)"; crlf="${crlf//"$here"\//}"

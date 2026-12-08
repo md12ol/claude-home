@@ -36,19 +36,21 @@ if ((${#left[@]})); then
     echo "leftovers parked: $WORK_PARKED/$lo"
 fi
 unstamp() {
-    local h="$WORK_CURRENT/handoff.md" eol=$'\n' tmp
+    local h="$WORK_CURRENT/handoff.md" eol=$'\n' tmp rc
     [[ -f "$h" ]] || return 0
     [[ $(tr -cd '\r' < "$h" | wc -c) -gt 0 ]] && eol=$'\r\n'
     tmp="$(mktemp)" || return 1
     # The paragraph's end is the one task.sh reads; the blank line after it goes too when the line
-    # before it was blank, so no double gap is left behind.
+    # before it was blank, so no double gap is left behind. The result goes back through cat: a mv
+    # would give the handoff the temp file's owner-only mode and replace a symlink.
     awk -v eol="$eol" '
         { sub(/\r$/, "") }
         /^(\*\*)?Blocked on:/ { p = 1; next }
         p && !(/^$/ || /^\*\*/ || /^#/ || /^- /) { next }
         p { p = 0; if ($0 == "" && blank) next }
         !m && /^\*\*Machine:\*\*/ { m = 1; sub(/ parked /, " saved ") }
-        { printf "%s%s", $0, eol; blank = ($0 == "") }' "$h" > "$tmp" && mv "$tmp" "$h"
+        { printf "%s%s", $0, eol; blank = ($0 == "") }' "$h" > "$tmp" && cat "$tmp" > "$h"
+    rc=$?; rm -f "$tmp"; return "$rc"
 }
 # The same condition as read.sh's pull: a push from an unpulled tree skips the pull-first protection.
 push() {
@@ -57,7 +59,7 @@ push() {
 }
 # The unstamp removes the blocker from the handoff, so the report's only source for whether it
 # still holds is this line, read before the move.
-was="$(tr -d '\r' 2>/dev/null <"$WORK_PARKED/$s/handoff.md" | awk '!p && /^(\*\*)?Blocked on:(\*\*)?/ { p = 1; sub(/^(\*\*)?Blocked on:(\*\*)? */, ""); printf "%s", $0; next } p && (/^$/ || /^\*\*/ || /^#/ || /^- /) { exit } p { printf " %s", $0 }')"
+was="$(blocked_on "$WORK_PARKED/$s/handoff.md")"
 blocked() { [[ -z "$was" ]] || echo "was blocked on: $was"; }
 mkdir -p "$WORK_CURRENT" || exit 1
 names=("$WORK_PARKED/$s"/*); names=("${names[@]##*/}")
@@ -81,11 +83,20 @@ fail() {
     rm -f "$bak"; exit 1
 }
 if [[ -e .git ]] && git ls-files --error-unmatch "$WORK_PARKED/$s" >/dev/null 2>&1; then
-    git mv "$WORK_PARKED/$s"/* "$WORK_CURRENT"/ || fail "the move" git
+    # A plain move, staged after it: git mv refuses a source it does not track, and the parked
+    # folder holds one for every file of the task the docs repo ignores.
+    mv "$WORK_PARKED/$s"/* "$WORK_CURRENT"/ || fail "the move" git
     rmdir "$WORK_PARKED/$s" || fail "removing $WORK_PARKED/$s" git
     unstamp || fail "the unstamp" git
-    [[ -z "$lo" ]] || git add -A -- "$WORK_PARKED/$lo" "$WORK_CURRENT" || fail "staging the leftovers" git
-    err="$(git commit -q -m "Unpark $s" -- "$WORK_PARKED/$s" "$WORK_CURRENT" ${lo:+"$WORK_PARKED/$lo"} 2>&1)" ||
+    # One add per path: git stages nothing when any pathspec of a call matches no file. A path with
+    # nothing tracked or staged under it would fail the commit's pathspec, so it is left out; the
+    # parked folder's deletions are always staged, so the list is never empty.
+    only=()
+    for p in "$WORK_PARKED/$s" "$WORK_CURRENT" ${lo:+"$WORK_PARKED/$lo"}; do
+        git add -A -- "$p" || fail "staging $p" git
+        [[ -z "$(git diff --cached --name-only -- "$p")" ]] || only+=("$p")
+    done
+    err="$(git commit -q -m "Unpark $s" -- "${only[@]}" 2>&1)" ||
         fail "the commit ($(tr -d '\r' <<<"$err" | grep -v '^[[:space:]]*$' | tail -1))" git
     rm -f "$bak"; echo "UNPARKED, committed"; push; blocked; exit 0
 fi

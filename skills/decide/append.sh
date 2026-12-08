@@ -47,7 +47,7 @@ timed=no
 [[ "$tpl" == *'<HH:MM>'* || "$new" =~ ^##\ [0-9-]{10}\ [0-9]{2}:[0-9]{2}\ -\  ]] && timed=yes
 # A union merge needs author and time in each heading.
 [[ "${PEOPLE:-solo}" == shared && "$timed" == no ]] && { timed=yes; echo "note: timed heading, since PEOPLE=shared"; }
-stamp="$(printf '%s\n' "$body" | awk -v h="$new" '$(0) == h { on = 1; s = ""; next } on && /^## / { on = 0 } on && /^\*[^*].*\*$/ { s = $(0) } END { print s }')"
+stamp="$(printf '%s\n' "$body" | DEC_HEAD="$new" awk 'BEGIN { h = ENVIRON["DEC_HEAD"] } $(0) == h { on = 1; s = ""; next } on && /^## / { on = 0 } on && /^\*[^*].*\*$/ { s = $(0) } END { print s }')"
 author="${OWNER_NAME:-$(git -C "$CLAUDE_DIR" config user.name)}"; author="${author%% *}"
 [[ -n "$stamp" || "${PEOPLE:-solo}" != shared ]] || stamp="*Decision logged $(date '+%F %H:%M') - $author.*"
 [[ -n "$tpl" && "$new" =~ ^##\ [0-9-]{10}\ [0-9]{2}:[0-9]{2}\ -\  && "$tpl" != *'<HH:MM>'* ]] && echo "note: the template at the top of $(tool_path "$f") is stale; following the newest entry"
@@ -72,8 +72,9 @@ tracked=no
 git -C "$CLAUDE_DIR" rev-parse --git-dir >/dev/null 2>&1 && git -C "$CLAUDE_DIR" ls-files --error-unmatch -- work/decisions.md >/dev/null 2>&1 && tracked=yes
 # The staged file must be a prefix of this one: numstat alone can pair a deleted line with an
 # identical line of the new entry and report 0 deletions. Restoring the file would also drop every
-# entry appended since the last save, so the lines are named and the user decides.
-if [[ $tracked == yes && "$body" != "$(git -C "$CLAUDE_DIR" show :work/decisions.md 2>/dev/null | tr -d '\r')"* ]]; then
+# entry appended since the last save, so the lines are named and the user decides. `:./` because a
+# bare `:path` is read from the repo's root, which is above .claude/ where the code repo tracks it.
+if [[ $tracked == yes && "$body" != "$(git -C "$CLAUDE_DIR" show :./work/decisions.md 2>/dev/null | tr -d '\r')"* ]]; then
     echo "deletions in work/decisions.md: a past entry changed, so nothing was appended; these lines of the staged file changed or went:"
     git -C "$CLAUDE_DIR" diff --ignore-cr-at-eol -U0 -- work/decisions.md | tr -d '\r' |
         awk '/^@@/ { split($2, a, ","); n = substr(a[1], 2) + 0; next } /^-/ && !/^---/ { print "  " n ": " substr($0, 2); n++ }' | head -n 20

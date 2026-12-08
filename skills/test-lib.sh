@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Shared helpers for the per-skill test files (skills/<skill>/tests.sh). Source it; do not run it.
 # A test file gets: $S (hooks dir), $ROOT_DIR (the config repo), $TMP (its own scratch dir, removed
-# by the runner), a git config of its own, TZ set so the run starts between 12:00 and 13:00 local time, and
+# by the runner, or on exit where the file runs alone), a git config of its own, TZ set so the run
+# starts between 12:00 and 13:00 local time, and
 # `check`, `has`, `ascii`, `repo`, `proj`, `run_skill`,
 # plus the faster `run_skill_env`, `capture` and `check_has`.
 #
@@ -28,14 +29,20 @@ export CLAUDE_CONFIG_DIR="$ROOT_DIR"
 . "$S/lib.sh"
 # TEST_TMP, not TMP: Windows sets TMP to the shared temp folder, where runs would collide.
 TMP="${TEST_TMP:-$(mktemp -d)}" && TMP="$(canon_dir "$TMP")"
+[[ -n "${TEST_TMP:-}" ]] || trap 'rm -rf -- "$TMP"' EXIT
 # TT: $TMP as env-lib.sh tool_path prints it for the file tools (C:/... when Git Bash spells it /tmp).
 # Read by the tests.sh files that source this.
 # shellcheck disable=SC2034
 { TT="$TMP"; [[ "$TMP" =~ ^/[A-Za-z](/|$) ]] || ! command -v cygpath >/dev/null 2>&1 || TT="$(cygpath -m "$TMP")"; }
 # Fixture templates, the env cache and capture's output live outside $TMP, which some tests scan.
 _fix="${TEST_FIXTURES:-$TMP/.fixtures}" && mkdir -p "$_fix"
+# What a script under test makes with mktemp goes when the scratch dir goes: the user's temp folder
+# keeps it for good on Windows.
+export TMPDIR="$_fix/tmp"; mkdir -p "$TMPDIR"
 printf '[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n' > "$TMP/gitconfig"
-export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
+# The ceiling: a fixture that is no repo would else resolve to a repo above the scratch dir, and the
+# scripts under test would write to that one.
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES="${TMP%/*}"
 unset CLAUDE_PROJECT_DIR CLAUDE_DIR PROJECT_DIR CHECKOUT_DIR CLAUDE_CODE_SESSION_ID
 pass=0 fail=0 _env_n=0
 check() {  # check <name> <expected> <actual>
