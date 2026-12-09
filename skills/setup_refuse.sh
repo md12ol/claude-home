@@ -12,7 +12,7 @@
 # (a .claude/ with project.conf or work/) up to four folders down, as a workspace that keeps its
 # packages under ws/src/<pkg>. Returns 1, printing nothing, when the folder may take a set-up.
 setup_refusal() {
-    local t="$1" tp wr="" e n=0 only="" common gdir served kid
+    local t="$1" tp wr="" e p n=0 only="" common gdir served kid
     tp="$(tool_path "$t")"
     if _lite_refused "$t"; then echo "$tp is the home folder or a filesystem root, never one project's folder"; return 0; fi
     if [[ "/$t/" == */.claude/* ]]; then echo "$tp is inside a .claude/: name the folder that holds it"; return 0; fi
@@ -20,12 +20,16 @@ setup_refusal() {
     if [[ -n "$_WR" ]]; then _drive_posix "$_WR"; wr="$(canon_dir "$_P" 2>/dev/null)" || wr=""; fi
     if [[ -n "$wr" ]]; then
         # Each folder up from $t is compared with -ef, not as a string: Windows and macOS by default
-        # match a path in any letter case, and the shell keeps the case it was typed in.
-        e="$t"
-        while [[ -n "$e" ]]; do
-            if [[ "$e" -ef "$wr" ]]; then echo "$tp is, or is in, this machine's worktree root $(tool_path "$wr")"; return 0; fi
-            [[ "$e" == */* ]] || break
-            e="${e%/*}"
+        # match a path in any letter case, and the shell keeps the case it was typed in. The walk up
+        # the physical path of $t's nearest existing folder catches a link into the root, or a new
+        # folder below one, whose own path names no folder of the root.
+        e="$t"; while [[ ! -d "$e" ]]; do e="$(_parent "$e")"; done
+        for p in "$t" "$(phys_dir "$e")"; do
+            while [[ -n "$p" ]]; do
+                if [[ "$p" -ef "$wr" ]]; then echo "$tp is, or is in, this machine's worktree root $(tool_path "$wr")"; return 0; fi
+                [[ "$p" == */* ]] || break
+                p="${p%/*}"
+            done
         done
         if [[ -d "$t" ]]; then
             for e in "$t"/* "$t"/.[!.]* "$t"/..?*; do

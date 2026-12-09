@@ -16,9 +16,9 @@
 # commit alone. docs: that .claude/ commit only, the code folder untouched.
 # `STOP: <reason>` (exit 1) before any change: git user.name or user.email unset, a code repo that
 # tracks files in .claude/ (unless NEST=yes), a .gitignore without a `.claude/` line of its own
-# (new, docs, and retrofit with no git yet), `new` on a folder that is
-# already a repo, `retrofit` inside a repo but not at its root, with staged changes, on a branch
-# with no commit yet, or with a `setup` branch already there.
+# (new, docs, and retrofit with no git yet), `new` on a folder that is already a repo, `retrofit`
+# inside a repo but not at its root, with staged changes, on a branch with no commit yet, or with a
+# `setup` branch already there.
 set -uo pipefail
 mode="${1:-}" t="${2:-}"; shift 2 2>/dev/null || true
 [[ "$mode" == new || "$mode" == retrofit || "$mode" == docs ]] && [[ -n "$t" && -d "$t" ]] ||
@@ -26,9 +26,22 @@ mode="${1:-}" t="${2:-}"; shift 2 2>/dev/null || true
 # shellcheck source=../env-lib.sh
 env_soft=1 env_locate=1 . "$(dirname "${BASH_SOURCE[0]}")/../env-lib.sh"
 tp="$(tool_path "$t")"
-git -C "$t" config user.name >/dev/null && git -C "$t" config user.email >/dev/null ||
-    { echo "STOP: git user.name or user.email is unset: ask for them; never set them globally"; exit 1; }
 [[ -d "$t/.claude" ]] || { echo "STOP: $tp/.claude does not exist yet"; exit 1; }
+# has_user <dir>: a commit in <dir>'s repo gets a git user.name and user.email. A repo not made yet
+# reads no config of a repo around it, so there only the scopes outside a repo count.
+has_user() {
+    local k
+    for k in user.name user.email; do
+        if [[ -e "$1/.git" ]]; then git -C "$1" config "$k" >/dev/null || return 1
+        # grep -c reads to the end: a grep -q exit would fail the pipeline under pipefail by git's SIGPIPE.
+        else [[ "$(git -C "$1" config --show-scope --get-all "$k" 2>/dev/null | grep -cvE $'^(local|worktree)\t')" != 0 ]] || return 1; fi
+    done
+}
+no_user() { echo "STOP: git user.name or user.email is unset: ask for them; never set them globally"; exit 1; }
+[[ "$mode" == docs ]] || has_user "$t" || no_user
+# A .claude/ repo with no user of its own gets the code repo's, set in its config before its commit.
+own_name="" own_email=""
+has_user "$t/.claude" || { own_name="$(git -C "$t" config user.name)" && own_email="$(git -C "$t" config user.email)"; } || no_user
 count() { git -C "$1" show --name-only --format= HEAD | grep -c .; }
 # A commit of everything in the code folder would take the docs too without this line.
 ignores_docs() {
@@ -48,6 +61,10 @@ docs() {
         git -C "$d" add -A
     fi
     if git -C "$d" diff --cached --quiet; then echo "nothing to commit in $tp/.claude"; return; fi
+    if [[ -n "$own_name" ]]; then
+        git -C "$d" config user.name "$own_name" && git -C "$d" config user.email "$own_email" ||
+            { echo "STOP: setting the code repo's git user in $tp/.claude failed"; exit 1; }
+    fi
     git -C "$d" commit -q -m "$msg" || { echo "STOP: the commit in $tp/.claude failed"; exit 1; }
     echo "committed $(git -C "$d" rev-parse --short HEAD) $msg: $(count "$d") files"
 }

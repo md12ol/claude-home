@@ -30,6 +30,10 @@ export CLAUDE_CONFIG_DIR="$ROOT_DIR"
 # TEST_TMP, not TMP: Windows sets TMP to the shared temp folder, where runs would collide.
 TMP="${TEST_TMP:-$(mktemp -d)}" && TMP="$(canon_dir "$TMP")"
 [[ -n "${TEST_TMP:-}" ]] || trap 'rm -rf -- "$TMP"' EXIT
+# Run alone, a file's par jobs ignore SIGINT and would write on into the removed $TMP, so an
+# interrupt stops their process groups first. Under skills/test.sh they share the group it stops.
+_par_pids=()
+[[ -n "${TEST_TMP:-}" ]] || trap 'for j in "${_par_pids[@]}"; do kill -TERM -- "-$j" 2>/dev/null; done; wait; exit 130' INT TERM HUP
 # TT: $TMP as env-lib.sh tool_path prints it for the file tools (C:/... when Git Bash spells it /tmp).
 # Read by the tests.sh files that source this.
 # shellcheck disable=SC2034
@@ -141,9 +145,12 @@ capture() {
 # zeroed counts; par_collect <function>... waits, then prints and counts each one's output in order.
 # Build the first proj or repo before any par, or the jobs race to build the template.
 par() {
+    [[ -n "${TEST_TMP:-}" ]] || set -m
     ( pass=0 fail=0
       if declare -F "$1" >/dev/null; then "$1"; else fail=1; echo "FAIL section $1 is not defined before its par"; fi
       echo "par $pass $fail" ) > "$_fix/par.$1" 2>&1 &
+    _par_pids+=("$!")
+    set +m
 }
 par_collect() {
     local s l done

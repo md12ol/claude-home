@@ -16,7 +16,11 @@ ROOT_DIR="$(dirname "$S")"
 TMP="$(mktemp -d)" && TMP="$(canon_dir "$TMP")"
 [[ -n "$TMP" && -d "$TMP" ]] || { echo "no temp dir" >&2; exit 1; }
 trap 'rm -rf -- "$TMP"' EXIT
-TOP="$TMP"
+TOP="$TMP" gpids=()
+# A background job ignores SIGINT, so an interrupt would leave every group writing into the tree the
+# EXIT trap removes. Each runs in a process group of its own (set -m), which a kill of the group
+# stops with all it started.
+trap 'for j in "${gpids[@]}"; do kill -TERM -- "-$j" 2>/dev/null; done; wait; exit 130' INT TERM HUP
 PY="$(find_python)" || { echo "no python" >&2; exit 1; }
 # The Windows spelling of $TOP, so win() converts paths under it without starting cygpath.
 WTOP=""; command -v cygpath >/dev/null 2>&1 && WTOP="$(cygpath -w "$TOP")"
@@ -313,8 +317,8 @@ gc() { run_bc "$(win "$1")" "$2" "${@:3}"; }
 # stand for a newline and a tab, <ROOT> for the folder that holds hooks/, <TMP> for $TMP; a root: prefix before the others
 # starts the hook in <ROOT>, so a relative path there finds a file; lines opening with # are skipped. Sets want and got to
 # "<command>=<result>; " per line, the result being the exit code, then ask when the hook asks, deny
-# when it refuses (deny:rm when its hint names the scratch.sh beside the hook, deny:user when it says
-# the user is needed) or out when it printed anything else.
+# when it refuses (then :rm when its hint names the scratch.sh beside the hook, :path when it says to
+# write a temp path out, :user when it ends on what needs the user) or out when it printed anything else.
 rows() {
     local d="$1" w c i forms=()
     want="" got=""
@@ -332,8 +336,9 @@ rows() {
             o="$(<"$TMP/out")"
             if [[ "$o" == *'"permissionDecision":"deny"'* ]]; then
                 r+=deny
-                if [[ "$o" =~ \`bash\ \\\"([^\`\"]*)\\\"\ rm\ \<path\> ]]; then [[ "${BASH_REMATCH[1]}" -ef "$ROOT_DIR/skills/scratch.sh" ]] && r+=:rm
-                elif [[ "$o" == *'needs the user. Do not do it another way'* ]]; then r+=:user; fi
+                [[ "$o" =~ \`bash\ \\\"([^\`\"]*)\\\"\ rm\ \<path\> && "${BASH_REMATCH[1]}" -ef "$ROOT_DIR/skills/scratch.sh" ]] && r+=:rm
+                [[ "$o" == *'Write a temp path out in full'* ]] && r+=:path
+                [[ "$o" == *'needs the user. Do not do it another way; report it in your result."'* ]] && r+=:user
             elif [[ -n "$o" ]]; then
                 [[ "$o" == *'"permissionDecision":"ask"'* ]] && r+=ask || r+=out
             fi
@@ -356,10 +361,10 @@ group_bc_rules() {
     fixture_bc
     # One hook run per row on the unmanaged dir $P, its conf a BLOCK (cargo run) and an ASK (terraform destroy).
     # guards: a global BLOCK rule lost (force push, clean, publish), or the conf's own BLOCK not parsed (safety; contract: the .claude/commands.conf format)
-    # guards: a push, tree delete, discard, branch -D or destructive gh call running without a prompt, a near miss or quoted text prompting, ASK outranking BLOCK, on Bash or PowerShell (safety; contract: Claude Code reads permissionDecision)
+    # guards: a push, tree delete, discard, branch -D or destructive gh call running without a prompt (a delete also inside a double-quoted $(...)), a near miss or quoted text prompting, ASK outranking BLOCK, on Bash or PowerShell (safety; contract: Claude Code reads permissionDecision)
     # guards: a discard or branch -D in a real repo let through by the temp-repo exemption, or one in a temp repo still prompting (safety)
     # guards: a glob for all the temp root holds deleted without a prompt, or a named glob under it prompting in an unattended run (safety)
-    # guards: a variable bound to a literal temp path by a top-level assignment (quoted, after ; or cd &&, built from another, from mktemp, beside a bash script or a quoted word case) or a relative delete after a literal cd into temp still prompting (bit), or one bound where its value or the dir can differ (after & or a skipped && step, behind ; after a step that can fail, holding a blank, set in a function or rebound, inside bash -c, a cd in a subshell) let through (safety)
+    # guards: a variable bound to a literal temp path by a top-level assignment (quoted, after ; or cd &&, built from another, from mktemp, beside a bash script or a quoted word case) or a relative delete after a literal cd into temp still prompting (bit), or one bound where its value or the dir can differ (after & or a skipped && step, behind ; after a step that can fail, holding a blank, set in a function or rebound, inside bash -c, changed by a DEBUG trap, a cd in a subshell) let through (safety)
     # guards: a quoted for-loop word or assignment value blocked when a script-running shell sits elsewhere in the command, and a shell or delete behind do, then or a spaced assignment going unread (safety)
     # guards: the splitter missing a separator, so an allowed segment carries a blocked one past the BLOCK list (bit); a +refspec push read as plain (safety); a quoted ; read as a separator (bit)
     # guards: an allowed command named in a trailing comment lifting the rules on the command before it (safety)
@@ -368,8 +373,8 @@ group_bc_rules() {
     # guards: an option on a backslash-continued line, a character outside cp1252, a powershell, pwsh or cmd wrapper, a clustered push -f, clean --force, a delete behind a prefix, through find -delete, rmdir /s or bash -c from PowerShell, or gem push, pnpm, yarn or uv publish passing (bit)
     # guards: a clean with -n, PowerShell's rm -Force, git rm -r, or an option's value (gh -R, npm --prefix, pnpm --filter) read as a delete or a built subcommand (bit; contract: every skill passes gh -R "$TRACKER_REPO")
     # guards: a publish behind a workspace option, or behind one whose value is a substitution, passing the BLOCK rule, or pnpm's -w, which takes no value, read as taking the subcommand for one (safety)
-    # guards: an ask in a subagent's call still landing on the user or passing, a block or a pass changed there, or its hint lost or naming a helper other than the one beside the hook (safety; contract: Claude Code sends agent_id in a subagent's hook input)
-    # guards: the scratch.sh beside the hook asked about for a word of its arguments (a lone -delete asks behind any other script), or a real copy of it elsewhere, one run by another program, one whose name only ends in bash or by a relative path that finds it, a substitution among the arguments or another step of the command passed along with it (safety)
+    # guards: an ask in a subagent's call still landing on the user or passing, a block or a pass changed there, or its hint lost, naming a helper other than the one beside the hook, giving a delete's remedy without the line on what needs the user, or sending the agent to the user for a discard that a temp repo written out in full would pass (safety; contract: Claude Code sends agent_id in a subagent's hook input)
+    # guards: the scratch.sh beside the hook asked about for a word of its arguments (a lone -delete asks behind any other script), or a real copy of it elsewhere, one run by another program, one whose name only ends in bash or by a relative path that finds it, a substitution or process substitution among the arguments or another step of the command passed along with it (safety)
     mkdir -p "$TMP/else/skills"; cp "$ROOT_DIR/skills/scratch.sh" "$TMP/else/skills/"
     rows "$P" <<'EOF'
 2 git push --force origin main
@@ -394,6 +399,7 @@ group_bc_rules() {
 0ask S=/tmp/x & rm -rf "$S/t"
 0ask S=/tmp/x; for S in /etc; do rm -rf "$S"; done
 0ask S=/tmp/x; bash -c "rm -rf $S/t"
+0ask S=/tmp/x; trap 'S=/srv' DEBUG; rm -rf "$S/t"
 0ask S=/tmp/x; T=/srv; rm -rf "$T"
 0 rm -f file
 0ask git -C /srv/r checkout -- src
@@ -461,6 +467,7 @@ group_bc_rules() {
 2 git clean --force -d
 0 git clean -n -fd
 0ask timeout 5 rm -rf build
+0ask echo "$(rm -rf build)"
 0ask wsl rm -rf build
 0ask find build -name x -delete
 0 find /tmp/x -delete
@@ -478,8 +485,8 @@ group_bc_rules() {
 2 npm -w pkg publish
 2 pnpm --filter "$(echo x)" publish
 2 gh -R o/r "$sub" list
-0deny:rm ag:timeout 5 rm -rf build
-0deny:user ag:git -C /srv/r checkout -- src
+0deny:rm:path:user ag:timeout 5 rm -rf build
+0deny:path:user ag:git -C /srv/r checkout -- src
 0deny:user ag:git push origin main
 2 ag:git push --force origin main
 0 ag:rm -rf /tmp/x
@@ -489,12 +496,13 @@ group_bc_rules() {
 0 bash <ROOT>/skills/scratch.sh new /tmp/x/scratchpad y
 0 ag:bash <ROOT>/skills/scratch.sh rm "$S/p1"
 0ask bash <TMP>/else/skills/scratch.sh -delete
-0deny:rm ag:bash <TMP>/else/skills/scratch.sh -delete
+0deny:rm:path:user ag:bash <TMP>/else/skills/scratch.sh -delete
 0ask sh <ROOT>/skills/scratch.sh -delete
 0ask /tmp/x/bash <ROOT>/skills/scratch.sh -delete
 0ask root:cd <ROOT> && bash skills/scratch.sh -delete
 0ask bash <ROOT>/skills/scratch.sh -delete "$(ls)"
 2 bash <ROOT>/skills/scratch.sh "$(git reset --hard)"
+2 bash <ROOT>/skills/scratch.sh rm x <(git reset --hard)
 0ask bash <ROOT>/skills/scratch.sh rm x; rm -rf build
 EOF
     check "rules table: blocks, asks and allows on Bash and PowerShell, separators, the fast path, built words, wrappers and continuations" "$want" "$got"
@@ -502,7 +510,7 @@ EOF
     # guards: a hooks folder copied without skills/ beside it sending an agent to a scratch.sh that is not there (safety)
     mkdir -p "$TMP/bare/hooks"; cp "$S/block_commands.sh" "$S/lib.sh" "$TMP/bare/hooks/"
     check "ask JSON: one prompt naming both segments, rc 0; a hook with no scratch.sh beside it refuses an agent's delete with the hint that names the user" \
-        '0|{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"ASK: deletes a directory tree: rm -rf ./build\nASK: deletes a branch even if unmerged: git -C /srv/r branch -D x"}}|0|{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"ASK: deletes a directory tree: rm -rf build\nRefused, not asked, since an agent runs this: it needs the user. Do not do it another way; report it in your result."}}' \
+        '0|{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"ASK: deletes a directory tree: rm -rf ./build\nASK: deletes a branch even if unmerged: git -C /srv/r branch -D x"}}|0|{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"ASK: deletes a directory tree: rm -rf build\nRefused, not asked, since an agent runs this. Write a temp path out in full, with no variable from an earlier call. Anything else needs the user. Do not do it another way; report it in your result."}}' \
         "$(bc 'rm -rf ./build; git -C /srv/r branch -D x')|$(<"$TMP/out")|$(BC="$TMP/bare/hooks/block_commands.sh" BC_AGENT=1 bc 'rm -rf build')|$(<"$TMP/out")"
     # guards: the hook blocking every command when no python starts (platform: find_python on Windows)
     # guards: a parser crash with an interpreter present allowing the command (bit)
@@ -512,7 +520,7 @@ EOF
         printf '#!/bin/sh\nexit 1\n' > "$TMP/nopy/$c"; printf '#!/bin/sh\n[ "$2" = "import sys" ]\n' > "$TMP/badpy/$c"; chmod +x "$TMP/nopy/$c" "$TMP/badpy/$c"
     done
     check "no interpreter fails open; one that starts but fails the parse asks" "0|0ask|0deny" \
-        "$(printf '{"cwd":"%s","tool_input":{"command":"git reset --hard"}}' "$P" | PATH="$TMP/nopy:$PATH" CLAUDE_CONFIG_DIR="$TMP/nopy" bash "$BC" >/dev/null 2>&1; echo $?)|$(printf '{"cwd":"%s","tool_input":{"command":"git reset --hard"}}' "$P" | PATH="$TMP/badpy:$PATH" CLAUDE_CONFIG_DIR="$TMP/badpy" bash "$BC" >"$TMP/out" 2>/dev/null; echo "$?$(asks)")|$(printf '{"cwd":"%s","agent_id":"a5f3e2","tool_input":{"command":"git reset --hard"}}' "$P" | PATH="$TMP/badpy:$PATH" CLAUDE_CONFIG_DIR="$TMP/badpy" bash "$BC" >"$TMP/out" 2>/dev/null; echo "$?$([[ "$(<"$TMP/out")" == *'"permissionDecision":"deny"'*'needs the user'* ]] && echo deny)")"
+        "$(printf '{"cwd":"%s","tool_input":{"command":"git reset --hard"}}' "$P" | PATH="$TMP/nopy:$PATH" CLAUDE_CONFIG_DIR="$TMP/nopy" bash "$BC" >/dev/null 2>&1; echo $?)|$(printf '{"cwd":"%s","tool_input":{"command":"git reset --hard"}}' "$P" | PATH="$TMP/badpy:$PATH" CLAUDE_CONFIG_DIR="$TMP/badpy" bash "$BC" >"$TMP/out" 2>/dev/null; echo "$?$(asks)")|$(printf '{"cwd":"%s","agent_id":"a5f3e2","tool_input":{"command":"git reset --hard"}}' "$P" | PATH="$TMP/badpy:$PATH" CLAUDE_CONFIG_DIR="$TMP/badpy" bash "$BC" >"$TMP/out" 2>/dev/null; echo "$?$([[ "$(<"$TMP/out")" == *'"permissionDecision":"deny"'*'more plainly'*'needs the user'* ]] && echo deny)")"
     PYC="$CFG/.hook_python"
     rm -f "$PYC"; bc 'git reset --soft HEAD' >/dev/null; real_py="$(cat "$PYC" 2>/dev/null)"
     echo "$TMP/gone/python.exe" > "$PYC"
@@ -567,11 +575,16 @@ group_bc_managed() {
     # guards: a switch to main in the same call, which is not checked out yet when the hook runs (bit)
     # guards: the conf not found through a worktree's .git file, so a push to main from it goes through (safety)
     # guards: a cd into a quoted path with a space or behind --, or a push that deletes or prunes remote branches, passing with a notice only (bit)
-    # guards: cd - or popd read as a return to the session's dir whatever was left or pushed, across a subshell too, so a commit in the main checkout passes as the worktree's (safety)
-    # guards: a ref spelled with a leading # read as a trailing comment, so the main behind it is no refspec (safety)
+    # guards: cd - or popd read as a return to the session's dir whatever was left or pushed, across a subshell too, or past a cd in braces or behind then that goes unseen; or a cd into main behind then, or behind an empty array's () taken for a function's, not followed: so a commit in the main checkout passes as the worktree's (safety)
+    # guards: a ref that is or opens with a quoted # read as a trailing comment, so the main behind it is no refspec (safety)
     mkdir -p "$M/p/a b"; printf 'BLOCK_MAIN=yes\nPUSH_WARN=notice\n' > "$M/p/.claude/project.conf"
     rows "$M/.worktrees/p/2-wt" <<EOF
 2 git push origin '#x' main
+2 git push origin '#' main
+2 cd '$(win "$M/p")' && { cd .claude; } && cd - && git commit -m x
+2 cd '$(win "$M/p")' && if true; then cd .claude; fi && cd - && git commit -m x
+2 if true; then cd '$(win "$M/p")'; fi && git commit -m x
+2 a=(); cd '$(win "$M/p")' && git commit -m x
 2 git checkout main; git commit -m x
 2 git switch main 2>&1 >/dev/null && git commit -m x
 0 git checkout main -- f; git commit -m x
@@ -591,7 +604,7 @@ EOF
     # guards: a topic push from main going through without the ask (contract: permissionDecision)
     # guards: a push to @ or to a ref built at run time, a commit or push in a repo built at run time, or a commit split by a continuation reaching main (bit)
     # guards: git behind a prefix word that takes arguments of its own not read as git, so the main guard never sees its push (safety)
-    # guards: a commit judged in a dir the command has left again, after a popd or a cd inside a subshell, so one on main passes as the docs repo's (safety)
+    # guards: a commit judged in a dir the command has left again, after a popd or a cd inside a subshell, or never entered, by any statement of a function body not called, so one on main passes as the docs repo's (safety)
     # guards: a commit on the branch origin/HEAD names, which the skills merge into as main, passing because it is called neither main nor master (safety)
     git -C "$M/p/kid" checkout -q -b develop; git -C "$M/p/kid" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop
     rows "$M/p" <<'EOF'
@@ -614,6 +627,7 @@ EOF
 2 git \<NL>commit -m x
 2 pushd .claude && git commit -m d && popd && git commit -m c
 2 (cd .claude && git commit -m d); git commit -m c
+2 f() { cd .claude; true; cd .claude; }; git commit -m c
 2 git -C kid commit -m x
 EOF
     check "push forms on main: each blocked, inside sh -c and eval too, to @ or a ref built at run time, in a repo built at run time (the session's) and across a continuation; a topic push asks" "$want" "$got"
@@ -683,27 +697,35 @@ ROWS
 0 bash "$SKILL_DIR/list.sh" <<'EOF'<NL>Trap: git reset --hard loses the work -> unanswered: record it<NL>Action: fix it; git push origin main later -> record it<NL>EOF
 0 MODE='save' bash "$SKILL_DIR/list.sh" <<'EOF'<NL>Trap: git reset --hard loses the work -> unanswered: record it<NL>Action: fix it; git push origin main later -> record it<NL>EOF
 # guards: stripping running past the terminator, dropping the rest of the << line, or opening at a quoted << (safety)
+# guards: a terminator read otherwise than bash reads it (a word holding a colon, one glued to the ) of its $( ), the word of a here-string), or a body that never meets its terminator dropped, so the body swallows the commands after it (safety)
 0ask cat > x <<EOF<NL>hi<NL>EOF<NL>git push origin 1-task
 0ask cat > x <<EOF && git push origin 1-task<NL>hi<NL>EOF
 2 echo "a <<EOF" && git reset --hard
+2 cat <<EOF:1<NL>x<NL>EOF:1<NL>git reset --hard<NL>EOF
+2 x=$(cat <<EOF<NL>hi<NL>EOF)<NL>git reset --hard<NL>EOF
+2 cat <<<EOF<NL>git reset --hard<NL>EOF
+2 echo "${x:-"<<EOF"}"<NL>git reset --hard
 # guards: a heredoc in a "$(...)" read as quoted text, refusing a message that names a blocked command (bit)
 0 gh pr create --body "$(cat <<'EOF'<NL>Refuse git push --force origin x<NL>EOF<NL>)"
 # guards: a body under an unquoted terminator dropped, so its $(...) runs unseen (safety)
 2 cat <<EOF<NL>$(git reset --hard)<NL>EOF
 # guards: a quoted blocked phrase refused as a command (bit)
 0 echo 'git reset --hard' > f
-# guards: the data branch applied where a shell runs the string, or across segments (safety)
+# guards: the data branch applied where a shell, eval or a trap runs the string, or across segments (safety)
 2 bash -c 'git reset --hard'
 2 printf 'git reset --hard' | sh
 2 x='git reset --hard'; eval "$x"
+2 trap 'git reset --hard' EXIT
 2 echo 'note' && git reset --hard
 # guards: a substitution inside double quotes taken as data (bit)
 2 echo "$(git reset --hard)"
 # guards: a script's arguments read as commands (bit)
 0 sh ./x.sh git push --force
-# guards: script-argument data spanning a separator or a substitution, or -c behind a redirection read as a script (safety)
+# guards: script-argument data spanning a separator, a substitution or a process substitution (also one in the script's place), or -c behind a redirection read as a script (safety)
 2 bash run.sh; git reset --hard
 2 bash run.sh "$(git reset --hard)"
+2 bash run.sh x <(git reset --hard)
+2 bash <(git reset --hard)
 2 bash 2>/dev/null -c 'git reset --hard'
 # guards: the word after an option cluster that ends in o, or a long option behind one dash, read as the script, so the -c string goes unjudged (safety)
 2 bash -euo pipefail -c 'git reset --hard'
@@ -731,9 +753,10 @@ group_bc_quotes() {
 # guards: the single-quote stand-in lost, refusing text (bit)
 0 echo 'x `git reset --hard`'
 0 echo '$(git reset --hard)'
-# guards: an escaped quote, a quote in a comment or a nested quote opening a span that hides a live $(...) (safety)
+# guards: an escaped quote, a quote in a comment or a nested quote opening a span that hides a live $(...) or a whole command (safety)
 2 echo \'$(git reset --hard)\'
 2 ls # don't<NL>echo $(git reset --hard) # won't
+2 ls # it's<NL>git reset --hard # don't
 2 echo "$(echo "a b's")" $(git reset --hard) "$(echo "'")"
 2 echo "${x:-"it's"}" $(git reset --hard) "${x:-"'"}"
 # guards: escape handling in double quotes lost, refusing text (bit)
@@ -1005,6 +1028,7 @@ group_rest() {
 
 read -ra groups <<<"${ONLY:-lib skip bc_rules bc_managed bc_heredoc bc_quotes bc_gopts brief pull rest}"
 for g in "${groups[@]}"; do
+    set -m
     (
         declare -F "group_$g" >/dev/null || { echo "FAIL no group named $g"; echo "0 1" > "$TOP/$g.counts"; exit 1; }
         # A .claude above the caller's cwd (a clone may have one) must not leak into "outside" cases.
@@ -1013,6 +1037,8 @@ for g in "${groups[@]}"; do
         "group_$g"
         echo "$pass $fail" > "$TOP/$g.counts"
     ) > "$TOP/$g.out" 2>&1 &
+    gpids+=("$!")
+    set +m
 done
 wait
 for g in "${groups[@]}"; do

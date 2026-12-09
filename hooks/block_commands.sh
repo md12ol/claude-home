@@ -225,7 +225,14 @@ _here="${BASH_SOURCE[0]%/*}"; [[ "$_here" == "${BASH_SOURCE[0]}" ]] && _here=.
 # A key spelled with unescaped quotes is a real key, never text inside the command.
 DECISION=ask
 [[ "$PAYLOAD" =~ \"agent_id\"[[:space:]]*:[[:space:]]*\"([^\"\\]|\\.)+\" ]] && DECISION=deny
-ASK_HINT="Refused, not asked, since an agent runs this: it needs the user. Do not do it another way; report it in your result."
+# agent_hint <remedy>: sets HINT to the line that ends an agent's refusal. <remedy> is what the agent
+# may do about it by itself, in whole sentences, or empty where only the user can lift it. The
+# parser-failure path prints HINT unescaped, so a remedy given there holds nothing JSON escapes.
+agent_hint() {
+    local who=": it"
+    [[ -n "$1" ]] && who=". $1 Anything else"
+    HINT="Refused, not asked, since an agent runs this$who needs the user. Do not do it another way; report it in your result."
+}
 # scratch_sh: the scratch.sh beside this hook's own skills folder, spelled the Windows way there, as
 # the file tools and Git Bash both read it; fails where a hooks folder was copied without it.
 scratch_sh() {
@@ -302,7 +309,30 @@ if d.get("tool_name") == "PowerShell":
 EVALS = {"eval", "iex", "invoke-expression"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "source", ".", "bash.exe", "sh.exe"} | EVALS
 WRAPPERS = {"sudo", "command", "env", "exec", "time", "nohup", "!", "{", "do", "then", "else", "elif", "if", "while", "until"}
-HD = re.compile(r"<<(-?)[ \t]*(?:\x27([^\x27\n]*)\x27|\"([^\"\n]*)\"|\\?([A-Za-z_][A-Za-z0-9_.-]*))")
+HD = re.compile(r"<<(-?)[ \t]*")
+# hd_word(line, j): (terminator, quoted, end) for the word at line[j:] after a <<, built as bash builds
+# it from its bare, quoted and escaped pieces (`EOF:1`, `E\x27O\x27F`, `E\OF`); None where it cannot be
+# read to its end on this line, and the body is then judged as commands.
+def hd_word(line, j):
+    out, quoted, n = [], False, len(line)
+    while j < n and line[j] not in " \t\r;&|()<>":
+        ch = line[j]
+        if ch == "\\":
+            if j + 1 >= n:
+                return None
+            out.append(line[j + 1]); quoted = True; j += 2; continue
+        if ch in "\x27\"":
+            k = j + 1
+            while k < n and line[k] != ch:
+                k += 2 if ch == "\"" and line[k] == "\\" else 1
+            if k >= n:
+                return None
+            out.append(line[j + 1:k] if ch == "\x27" else re.sub(r"\\([$`\"\\])", r"\1", line[j + 1:k]))
+            quoted = True; j = k + 1; continue
+        if ch == "`" or line.startswith("$(", j):
+            return None
+        out.append(ch); j += 1
+    return ("".join(out), quoted, j) if out or quoted else None
 # A (( still open where a << stands makes it a left shift (`$((1 << n))`), which opens no heredoc.
 ARITH = re.compile(r"\(\((?:(?!\)\)).)*$")
 def first_word(c):
@@ -423,24 +453,29 @@ def strip_heredocs(cmd):
                 q = c; j += 1; continue
             if c == "#" and (j == 0 or line[j - 1] in " \t;&|("):
                 break
-            if line.startswith("<<", j) and not line.startswith("<<<", j):
+            if line.startswith("<<", j):
                 m = None if ARITH.search(line[:j]) else HD.match(line, j)
-                if m:
-                    term = next(g for g in m.groups()[1:] if g is not None)
-                    expands = m.group(4) is not None and "\\" not in m.group(0)
-                    pend.append((term, m.group(1) == "-", feeds_shell(line, j), expands))
-                    j = m.end(); continue
+                w = m and hd_word(line, m.end())
+                if w:
+                    pend.append((w[0], m.group(1) == "-", feeds_shell(line, j), not w[1]))
+                    j = w[2]; continue
                 j += 2; continue
             j += 1
         out.append(line)
+        # Inside a $( ) bash also ends the body at the terminator glued to the ) that closes it (`EOF)`),
+        # so that line ends it here too and what follows the terminator is read again as commands. A body
+        # that never meets its terminator is kept: where bash reads no heredoc at all (a << inside nested
+        # quotes) or another terminator, dropping it would hide the rest of the command.
         for term, tabs, keep, expands in pend:
-            body = []
+            body, ended = [], False
             while i < len(lines):
                 ln = lines[i]; i += 1
-                if (ln.lstrip("\t") if tabs else ln).rstrip("\r") == term:
-                    break
+                t = (ln.lstrip("\t") if tabs else ln).rstrip("\r")
+                if t == term or t.startswith(term + ")"):
+                    lines[i:i] = [t[len(term):]] if t != term else []
+                    ended = True; break
                 body.append(ln)
-            if keep or (expands and re.search(r"\$\(|`", "\n".join(body))):
+            if keep or not ended or (expands and re.search(r"\$\(|`", "\n".join(body))):
                 out += body
     return "\n".join(out)
 cmd = strip_heredocs(cmd)
@@ -512,7 +547,9 @@ def mark_single(c):
         out.append(ch); i += 1
     return c if q else "".join(out)
 # A backslash-newline outside single quotes is dropped, as bash drops it, so an option on the
-# continued line stays in its segment. Comments end at the newline whatever precedes it.
+# continued line stays in its segment. Comments end at the newline whatever precedes it, and lose
+# their quotes and backslashes, which the split would otherwise pair with ones on a later line
+# (ls # it\x27s<NL>git reset --hard # don\x27t).
 def join_lines(c):
     out, i, n, q = [], 0, len(c), None
     while i < n:
@@ -534,7 +571,7 @@ def join_lines(c):
         if q is None and ch == "#" and (i == 0 or c[i - 1] in " \t\r\n;&|()<>"):
             j = c.find("\n", i)
             j = n if j < 0 else j
-            out.append(c[i:j]); i = j; continue
+            out.append(re.sub(r"[\x27\"`\\]", "", c[i:j])); i = j; continue
         if q is None and ch == "$" and c[i + 1:i + 2] == "\x27":
             q = "$"; out.append("$\x27"); i += 2; continue
         if ch == "\x27" and q is None:
@@ -572,6 +609,37 @@ def wants_sub(cur):
 # A cd inside ( ), $( ) or a string another shell runs ends with it. Each end is a segment of its own
 # that holds no command: the shell side keeps the dir from OPEN and returns to it at CLOSE.
 OPEN, CLOSE = ["\x1c("], ["\x1c)"]
+# quoted_subs(word): the texts of the $( ) and backquotes in a word of the split. Outside quotes the
+# split cuts at ( and the backquote, so these come from double quotes, where they run all the same.
+def quoted_subs(t):
+    out, i, n = [], 0, len(t)
+    while i < n:
+        if t[i] == "\\":
+            i += 2; continue
+        if t[i] == "`":
+            j = t.find("`", i + 1)
+            j = n if j < 0 else j
+            out.append(t[i + 1:j]); i = j + 1; continue
+        if t.startswith("$(", i):
+            j, depth, q = i + 2, 0, None
+            while j < n:
+                ch = t[j]
+                if q:
+                    q = None if ch == q else q
+                elif ch == "\\":
+                    j += 1
+                elif ch in "\x27\"":
+                    q = ch
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                j += 1
+            out.append(t[i + 2:j]); i = j + 1; continue
+        i += 1
+    return [s for s in out if s.strip()]
 def segment(cmd):
     cmd = mark_single(join_lines(unmark(cmd)))
     segs, cur = [], []
@@ -587,6 +655,8 @@ def segment(cmd):
                 segs.append(cur); cur = []
                 segs += [OPEN if ch == "(" else CLOSE for ch in t if ch in "()"]
             else:
+                for sub in quoted_subs(t):
+                    segs += [OPEN] + segment(sub) + [CLOSE]
                 cur.append(t)
         segs.append(cur)
     except ValueError:
@@ -648,6 +718,20 @@ def as_shell(s):
             if (shell_form(t) or ("",))[0] == "code" or wrapped(t):
                 return t
     return s
+# trap_parts(words): (action, signals) of a trap, whose action string the shell runs later as eval
+# runs its string; None for any other command, or a trap that only lists (-p, -l).
+def trap_parts(s):
+    i = 0
+    while i < len(s) and (s[i] in WRAPPERS or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", s[i])):
+        i += 1
+    if i >= len(s) or s[i] != "trap":
+        return None
+    rest = s[i + 1:]
+    while rest and rest[0][:1] == "-" and rest[0] != "-":
+        rest, opt = rest[1:], rest[0]
+        if opt == "--":
+            break
+    return (rest[0], [x.upper() for x in rest[1:]]) if rest else None
 # The string a shell runs (`bash -c '...'`, `eval ...`, `pwsh -c ...`) is a command of its own: its
 # segments are added so the git checks (BLOCK_MAIN, push_to_main) see a `git push origin HEAD` inside
 # it too. Each segment carries whether PowerShell runs it, which decides how rm reads its options.
@@ -667,6 +751,8 @@ def expand(segs, ps, depth=0):
             form = shell_form(s)
             if form and form[0] == "code":
                 out += [(False, OPEN)] + expand(segment(s[form[1]]), False, depth + 1) + [(False, CLOSE)]
+        elif trap_parts(s) and not ps:
+            out += [(False, OPEN)] + expand(segment(trap_parts(s)[0]), False, depth + 1) + [(False, CLOSE)]
         else:
             w = wrapped(s)
             if w:
@@ -747,10 +833,13 @@ def top_statements(c):
         i += len(w)
     out.append((c[start:], before, "", start, n))
     return out
+# A trap on EXIT runs after every step, so no step reads a name it sets; one on another signal (DEBUG
+# runs before each step) is a string that runs among them.
 def runs_string(s):
     s = as_shell(s)
-    w = cmd_word(s)
-    return w in EVALS or w in ("source", ".") or bool(wrapped(s)) or (w in SHELLS and (shell_form(s) or ("",))[0] != "script")
+    w, t = cmd_word(s), trap_parts(s)
+    return w in EVALS or w in ("source", ".") or bool(wrapped(s)) or (w in SHELLS and (shell_form(s) or ("",))[0] != "script") \
+        or bool(t and any(x not in ("EXIT", "SIGEXIT", "0") for x in t[1]))
 def bound_value(v, binds):
     v = v.strip("\"") if v.startswith("\"$(") else v
     if v.startswith("$(mktemp"):
@@ -814,10 +903,14 @@ def word(t):
     return re.sub(r"[ ]+", "\x1e", t)
 # What a script receives after its path (`bash run.sh x "git reset --hard"`, `sh x.sh git push -f`)
 # is its data whether quoted or not: joined into one word by \x1e so no pattern reads a command in it.
-# A substitution among the arguments runs in this shell, so it stays a word of its own.
+# A substitution among the arguments runs in this shell, so it stays a word of its own, and so does
+# each word from a process substitution (<(...), >(...)) on, which runs up to the ) that ends the segment.
+PSUB = re.compile(r"[<>]+\(")
 def data_words(args):
     out, data = [], []
-    for t in args:
+    for k, t in enumerate(args):
+        if PSUB.fullmatch(t):
+            return out + (["\x1e".join(data)] if data else []) + [word(x) for x in args[k:]]
         live = "$(" in t or "`" in t
         t = flat(t)
         if live:
@@ -836,7 +929,7 @@ for ps, s in segs:
         continue
     form = shell_form(s)
     if form and form[0] == "script":
-        i = form[1] + 1
+        i = form[1] + (0 if PSUB.fullmatch(s[form[1]]) else 1)
         line = "\x1f".join([word(t) for t in s[:i]] + data_words(s[i:]))
     else:
         line = "\x1f".join(word(t) for t in s)
@@ -858,7 +951,10 @@ for PY in ${cached:+"$cached"} $cands; do
 done
 if [[ -z "$parsed_ok" && -n "$crashed" ]]; then
     why="the command guard's parser failed on this command, so the guard could not judge it"
-    [[ "$DECISION" == deny ]] && why+="\\n$ASK_HINT"
+    if [[ "$DECISION" == deny ]]; then
+        agent_hint "Write the command more plainly, so that the guard can read it."
+        why+="\\n$HINT"
+    fi
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"ASK: %s"}}\n' "$DECISION" "$why"
     exit 0
 fi
@@ -996,17 +1092,17 @@ commit_on_main() {  # commit_on_main <repo dir>
     [[ -f "$(to_posix "$gitdir")/MERGE_HEAD" ]] && return 1                 # concluding a merge
     is_main "$(current_branch "$1")" "$1"
 }
+main_guarded() { guard_conf "$1"; [[ "$G_GUARD" == yes ]] && commit_on_main "$1"; }  # main_guarded <dir>: a commit there is blocked
 
 # no_redirs <words...>: sets ARGS to the words that are no part of a redirection or of a trailing
 # comment. The split leaves both as words of the segment: `2>&1` arrives as `2`, `>&`, `1`; the plain
-# split keeps it one word. A lone # opens a comment. A longer word that opens with # may be one, or a
-# quoted argument ('#x' arrives without its quotes), so UNCUT is set to the words read the other way.
+# split keeps it one word. A word that opens with # may open a comment, or be a quoted argument ('#'
+# and '#x' arrive without their quotes), so UNCUT is set to the words read the other way.
 no_redirs() {
     local w=("$@") i a cut=""
     ARGS=(); UNCUT=()
     for (( i = 0; i < ${#w[@]}; i++ )); do
         a="${w[i]}"
-        [[ "$a" == '#' ]] && break
         [[ "$a" == '#'* ]] && cut=1
         if [[ "$a" =~ ^[0-9]+$ && "${w[i+1]:-}" =~ ^[\<\>\&] ]]; then continue; fi
         if [[ "$a" =~ ^[\<\>\&][\<\>\&]*$ ]]; then i=$((i + 1)); continue; fi
@@ -1393,13 +1489,13 @@ list_tree() {
 # scratch.sh beside this hook's own skills folder, which judges each path where it really is when it
 # runs: the step then passes as one an ALLOW rule names. A script of that name anywhere else, or one
 # reached through a relative path or another program, is judged as any script is. So is the step when
-# an argument holds a substitution, which runs a command of its own.
+# an argument holds a substitution or a process substitution, which runs a command of its own.
 scratch_step() {
     local w p="${2:-}"
     [[ "$IS_PS" != yes && ( "$1" == bash || "$1" == bash.exe ) && $# -ge 3 ]] || return 1
     p="${p//$'\x1e'/ }"; p="${p//\\//}"
     abs_path "$p" && [[ "${p##*/}" == scratch.sh ]] || return 1
-    for w in "${@:3}"; do [[ "$w" != *'$('* && "$w" != *'`'* ]] || return 1; done
+    for w in "${@:3}"; do [[ "$w" != *'$('* && "$w" != *'`'* && "$w" != *[\<\>]'('* ]] || return 1; done
     p="$(to_posix "$p")"
     [[ -f "$p" && "$p" -ef "$(phys_dir "$_here")/../skills/scratch.sh" ]]
 }
@@ -1424,7 +1520,13 @@ restore_staged_only() {
 }
 
 # OLD_DIR is where `cd -` goes, the dir the last cd or popd left; PUSHED holds the dirs popd returns to.
-ASKED=(); LISTED=""; dir_delete=""; DIR_STACK=(); OLD_DIR=""; PUSHED=()
+# HAZY is set once a cd, pushd or popd may have run any number of times. A later cd - or popd may then
+# stay or go back, so it stays where a commit would be one on main, the reading that blocks.
+# FN_DEPTH counts the braces open in a function body, which runs only when the function is called.
+# temp_lifts is set once a segment asks only because the guard reads no temp path in it.
+ASKED=(); LISTED=""; dir_delete=""; DIR_STACK=(); OLD_DIR=""; PUSHED=(); HAZY=""; parens=""; prev=""; FN_DEPTH=0
+temp_lifts=""
+FN_NAME=$'^(function )?[^ =$`\x1c]+$'
 warned=""; warn_mode="ask"; ADD_DIRS=(); ADD_ARGS=(); declare -A SWITCHED=()
 COMMIT_TOPS=(); declare -A COMMIT_REPO=() COMMIT_ALL=()
 while IFS= read -r line; do
@@ -1436,7 +1538,13 @@ while IFS= read -r line; do
     [[ -n "${seg// }" ]] || continue
     # The parser's marks around what runs in a shell of its own, where a cd ends with it. That shell
     # starts from the dir, OLD_DIR and PUSHED of the one around it, kept as one word joined by \x1f.
+    # An empty pair after one name word (`f()`, `function f()`) is a function's `()`, and a `{` right
+    # after it opens the body. After `a=`, `$` or more words it is an empty array or `$()`.
+    fn_body=""; [[ "$parens" == pair && "${words[0]}" == '{' ]] && fn_body=1
+    [[ "$parens" == open && "$seg" == $'\x1c)' ]] && parens=pair || parens=""
+    last="$prev"; prev="$seg"
     if [[ "$seg" == $'\x1c(' ]]; then
+        [[ "$last" =~ $FN_NAME ]] && parens=open
         printf -v a '\x1f%s' ${PUSHED[@]+"${PUSHED[@]}"}
         DIR_STACK+=("$dir"$'\x1f'"$OLD_DIR$a"); continue
     fi
@@ -1457,25 +1565,51 @@ while IFS= read -r line; do
     w="${words[${#words[@]}-1],,}"
     [[ "$w" == '[system.io.directory]::delete' || "$w" == '[io.directory]::delete' ]] && { dir_delete="$seg"; continue; }
 
-    case "${words[0],,}" in
+    # A cd behind `{`, `!`, `if`, an assignment or another word that runs it once is followed. Behind
+    # then, else, elif, do or a loop's condition, or in a function body, it may run never or many times,
+    # so it sets HAZY and is followed only into a dir where a commit is blocked, the reading that blocks.
+    k=0; hazy=""; in_fn=""
+    if [[ "$IS_PS" == no ]]; then
+        (( FN_DEPTH )) && [[ "${words[0]}" == '}' ]] && FN_DEPTH=$((FN_DEPTH - 1))
+        if [[ -n "$fn_body" ]] || (( FN_DEPTH )); then in_fn=1; hazy=1; fi
+        while (( k < ${#words[@]} - 1 )); do
+            case "${words[k]}" in
+                then|else|elif|do|while|until) hazy=1 ;;
+                '{') [[ -n "$in_fn" ]] && FN_DEPTH=$((FN_DEPTH + 1)) ;;
+                [A-Za-z_]*=*|'!'|time|command|builtin|if) ;;
+                *) break ;;
+            esac
+            k=$((k + 1))
+        done
+        [[ -n "$in_fn" && "${words[k]}" == '{' ]] && FN_DEPTH=$((FN_DEPTH + 1))
+    fi
+    case "${words[k],,}" in
         cd|pushd|sl|set-location|push-location)
-            args=("${words[@]:1}")
+            args=("${words[@]:k+1}")
             a="${args[0]:-}"
             [[ "${a,,}" =~ ^-(literal)?path$ ]] && args=("${args[@]:1}")
             while [[ "${args[0]:-}" =~ ^-[LPe@]+$ ]]; do args=("${args[@]:1}"); done
             [[ "${args[0]:-}" == -- ]] && args=("${args[@]:1}")
-            was="$dir"
-            if [[ ${#args[@]} -ge 1 && "${args[0]}" != "-" ]]; then
-                dir="$(resolve "${args[0]}")"; DIR_LIT=1
+            was="$dir"; to=""
+            [[ ${#args[@]} -ge 1 && "${args[0]}" != "-" ]] && to="$(resolve "${args[0]}")"
+            if [[ -n "$hazy" ]]; then
+                HAZY=1; DIR_LIT=""
+                [[ -n "$to" ]] && ! built_path "$to" && main_guarded "$to" || continue
+                dir="$to"
+            elif [[ -n "$to" ]]; then
+                dir="$to"; DIR_LIT=1
                 built_path "$dir" && { dir="$SESSION_DIR"; DIR_LIT=""; }
             elif [[ ${#args[@]} -eq 0 ]]; then dir="$HOME"; DIR_LIT=1
+            elif [[ -n "$HAZY" ]] && main_guarded "$dir"; then DIR_LIT=""
             else dir="${OLD_DIR:-$SESSION_DIR}"; DIR_LIT=""; fi
             OLD_DIR="$was"
-            [[ "${words[0],,}" == push* ]] && PUSHED+=("$was")
+            [[ "${words[k],,}" == push* ]] && PUSHED+=("$was")
             continue ;;
         popd|pop-location)
+            [[ -n "$hazy" ]] && { HAZY=1; DIR_LIT=""; continue; }
             OLD_DIR="$dir"; DIR_LIT=""
-            if (( ${#PUSHED[@]} )); then dir="${PUSHED[-1]}"; unset 'PUSHED[-1]'; else dir="$SESSION_DIR"; fi
+            if [[ -n "$HAZY" ]] && main_guarded "$dir"; then :
+            elif (( ${#PUSHED[@]} )); then dir="${PUSHED[-1]}"; unset 'PUSHED[-1]'; else dir="$SESSION_DIR"; fi
             continue ;;
     esac
 
@@ -1550,7 +1684,10 @@ while IFS= read -r line; do
         if [[ "${GIT_SUB:-}" != restore ]] || ! restore_staged_only ${GIT_ARGS[@]+"${GIT_ARGS[@]}"}; then
             for i in "${!ASK[@]}"; do
                 [[ -n "$tmp_repo" && "${ASK[i]}" == "$G"* ]] && continue
-                matches "${ASK[i]}" && { ASKED+=("${ASK_WHY[i]}: $seg"); break; }
+                matches "${ASK[i]}" || continue
+                ASKED+=("${ASK_WHY[i]}: $seg")
+                [[ -n "${GIT_SUB:-}" && "$GIT_SUB" != push && "${ASK[i]}" == "$G"* ]] && temp_lifts=1
+                break
             done
         fi
         RM_NPATHS=-1
@@ -1596,11 +1733,15 @@ if [[ -n "$sys$ctx$reason" ]]; then
     [[ -n "$sys" ]] && out+="\"systemMessage\":\"$sys\","
     out+="\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\""
     if [[ -n "$reason" && "$DECISION" == deny ]]; then
-        hint="$ASK_HINT"
-        if (( ${#ASKED[@]} )) && [[ "${ASKED[*]}" == *"deletes a directory tree: "* ]] && h="$(scratch_sh)"; then
-            hint="Refused, not asked, since an agent runs this: for a clean folder run, with the Bash tool, \`bash \"$h\" new <scratchpad> <name>\`; delete in a scratchpad or mktemp folder only with \`bash \"$h\" rm <path>...\`. Any other delete needs the user: report it in your result."
+        fix=""
+        if (( ${#ASKED[@]} )) && [[ "${ASKED[*]}" == *"deletes a directory tree: "* ]]; then
+            temp_lifts=1
+            # A PowerShell delete gets this line too, and a plain bash there starts WSL.
+            h="$(scratch_sh)" && fix="With the Bash tool, for a clean folder run \`bash \"$h\" new <scratchpad> <name>\`, and delete in a scratchpad or mktemp folder only with \`bash \"$h\" rm <path>...\`. "
         fi
-        reason+="\\n$(json_str "$hint")"
+        [[ -n "$temp_lifts" ]] && fix+="Write a temp path out in full, with no variable from an earlier call."
+        agent_hint "$fix"
+        reason+="\\n$(json_str "$HINT")"
     fi
     [[ -n "$reason" ]] && out+=",\"permissionDecision\":\"$DECISION\",\"permissionDecisionReason\":\"$reason\""
     [[ -n "$ctx" ]] && out+=",\"additionalContext\":\"$ctx\""

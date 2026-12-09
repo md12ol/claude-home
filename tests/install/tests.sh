@@ -127,6 +127,7 @@ grep -qs app-wrote "$DOT/settings.json.pre-uninstall" || f+=" live-settings-lost
 [[ ! -e "$DOT/agents" ]] || f+=" agents"
 [[ "$(cat "$DOT/rules/x.md")" == "machine rule" ]] || f+=" machine-rules"
 [[ "$(rules_in "$DOT")" == "alias.md dang.md other.md x.md " && -e "$DOT/rules/other.md" && -L "$DOT/rules/alias.md" ]] || f+=" rules-links"
+grep -qxF "left in ~/.claude/rules/, which Claude Code still loads: alias.md, other.md, x.md (your own, or written by a skill)" <<<"$out3" || f+=" rules-left-unnamed"
 # An ln that fails for a rule alone: the reinstall then has rules it cannot link.
 mkdir -p "$T/rbin"; printf '#!/bin/sh\ncase "$*" in */private/rules/*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v ln)" > "$T/rbin/ln"; chmod +x "$T/rbin/ln"
 (cd "$REPO" && PATH="$T/rbin:$PATH" HOME="$FH" bash install.sh >/dev/null 2>&1) && f+=" unlinked-rule-exit-0"
@@ -134,7 +135,8 @@ mkdir -p "$T/rbin"; printf '#!/bin/sh\ncase "$*" in */private/rules/*) exit 1 ;;
 # guards: --uninstall loses the user's hooks, rules, machine-local rules/, app skills or settings
 # (one that names a hook of the repo's name included), leaves a private/rules/ link or removes a link of the user's own in rules/ (into another clone,
 # or into this one under another name), leaves state that blocks the next install, or an install
-# that could not link a rule exits 0 (safety: install.sh's header promises it reversible)
+# that could not link a rule exits 0 (safety: install.sh's header promises it reversible), or
+# uninstall does not name the rules files it leaves, which every session still loads (safety)
 check "uninstall restores hooks, CLAUDE.md, synced and settings.json, removes agents; a reinstall works" "" "$f"; shown "$out3" "$f"
 # A second HOME, with a space in its path, where install seeds settings.json itself.
 FH2="$T/with space"; mkdir -p "$FH2"; cp -r "$REPO" "$FH2/Claude"; rm -rf "$FH2/Claude/private/rules" "$FH2/Claude/agents" "$FH2/Claude/skills/add-skill"
@@ -165,13 +167,15 @@ out4+=$'\n'"$(cd "$FH2/Claude" && HOME="$FH2" bash install.sh --uninstall 2>&1)"
 [[ -L "$FH2/.claude/CLAUDE.md" && "$FH2/.claude/CLAUDE.md" -ef "$T/mine.md" ]] || f+=" own-link-lost"
 [[ -f "$FH2/.claude/skills/mine/SKILL.md" && -d "$FH2/.claude/skills/synced" ]] || f+=" own-skills-not-merged-back"
 grep -qs app-wrote "$FH2/.claude/settings.json.pre-uninstall" || f+=" edit-lost"
+grep -q '^left ~/.claude/settings.json.pre-merge in place: ' <<<"$out4" || f+=" pre-merge-unnamed"
 # guards: uninstall leaves the settings.json install seeded, edited or not, or --settings keeps that
 # seed as the .pre-global uninstall puts back, so every session runs hooks that are gone (safety; the
 # --settings run is the one way the seed reaches .pre-global), or --settings drops a hook the user
 # added to the seed, or uninstall loses the edit, also when its copy fails (safety; the failed-copy
 # uninstall is its own run), or install removes a link of the user's own where it should keep it
 # aside, or a second uninstall removes it once it is back, or uninstall drops the user's own skills
-# when it merges the folder kept aside into the one synced went back to (safety), or install writes in HOME outside
+# when it merges the folder kept aside into the one synced went back to (safety), or leaves the
+# .pre-merge unnamed, the one copy of the user's edits it never puts back (safety), or install writes in HOME outside
 # ~/.claude, or makes rules/ for a clone with no private/rules/ (bit;
 # safety: install.sh's header promises it reversible), or fails, links agents/ or names /add-skill in
 # a clone without them (contract: a clone may ship without agents/ or the add-skill skill)
@@ -233,8 +237,11 @@ cc "$ALT" --unistall; [[ $rc -ne 0 && ! -e "$ALT" ]] || f+=" unknown-argument-in
 cc "$ALT" --uninstall
 [[ $rc -ne 0 && "$o" == *"no install of this clone in"* && "$o" == *"~/.claude holds one"* && ! -e "$ALT" ]] || f+=" uninstall-elsewhere"
 cc "$ALT"; [[ $rc -eq 0 && -L "$ALT/hooks" && "$ALT/hooks" -ef "$R5/hooks" && -f "$ALT/settings.json" && "$(rules_in "$ALT")" == "again.md dang.md shared.md x.md " ]] || f+=" install"
-# A seed from before the marker existed: a re-run marks it while it is still a fresh seed.
-rm -f "$ALT/settings.json.seeded"; cc "$ALT"; [[ -s "$ALT/settings.json.seeded" ]] || f+=" old-seed-not-marked"
+# A seed from before the marker existed: a re-run marks it while it is still a fresh seed, first
+# with a directory in the marker's place, which no write gets past.
+rm -f "$ALT/settings.json.seeded"; mkdir "$ALT/settings.json.seeded"; cc "$ALT"
+[[ $rc -ne 0 && "$o" == *"could not write $ALT/settings.json.seeded, the mark of "* ]] || f+=" mark-failure-unreported"
+rmdir "$ALT/settings.json.seeded"; cc "$ALT"; [[ -s "$ALT/settings.json.seeded" ]] || f+=" old-seed-not-marked"
 echo '{"zzProbe":1}' > "$ALT/setup-settings.json"
 cc "$ALT" --settings; [[ $rc -eq 0 && "$(js "$ALT/settings.json" 'd.get("zzProbe")')" == 1 && -z "$(cd "$ALT" && ls -d settings.json.pre-* 2>/dev/null)" ]] || f+=" settings"
 cc "$ALT" --uninstall; [[ $rc -eq 0 && ! -L "$ALT/hooks" && ! -e "$ALT/skills" && ! -e "$ALT/settings.json" && -f "$R5/skills/synced/app-skill/SKILL.md" && -d "$ALT/rules" && -z "$(rules_in "$ALT")" ]] || f+=" uninstall"
@@ -245,7 +252,8 @@ cc "$ALT" --uninstall; [[ $rc -eq 0 && -z "$(rules_in "$ALT")" ]] || f+=" uninst
 # ~/.claude, or an uninstall there finding nothing and reporting success, or finding only rules
 # links and leaving them (safety; contract: the /setup install: line, skills/setup/state.sh), or a
 # seed made before settings.json.seeded existed stays unmarked, so --settings keeps it as the
-# .pre-global uninstall puts back (safety; the re-run that marks it is its own run), or an argument
+# .pre-global uninstall puts back (safety; the re-run that marks it is its own run), or a mark that
+# cannot be written passes in silence with exit 0, the same hole (safety), or an argument
 # install.sh does not know, a mistyped --uninstall, runs a full install (safety)
 check "CLAUDE_CONFIG_DIR elsewhere: install, --settings and --uninstall work there only; an uninstall that finds nothing says so" "" "$f"
 

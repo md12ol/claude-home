@@ -202,6 +202,8 @@ holding an empty `.gitkeep`.
 
 When `setup-settings.json` was written (or is for the user to save), end with the `install:` line of
 step 1, for the user to run in bash (Git Bash on Windows) as printed; it merges the choices into the live `settings.json`
-and keeps the previous file as `settings.json.pre-global`. Never run it. When no setting
+and keeps the previous file as `settings.json.pre-global`, or, where install seeded that file itself
+(`settings.json.seeded` beside it holds the seed's checksum), keeps no copy of an unchanged seed and
+a changed one as `settings.json.pre-merge`. Never run it. When no setting
 changed, say no command is needed. Report what was written, what the user saves by hand, and what
 was left as it was.

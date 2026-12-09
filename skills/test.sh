@@ -9,7 +9,11 @@ S="$(cd "$here/../hooks" && pwd)"
 top="$(mktemp -d)"
 [[ -n "$top" && -d "$top" ]] || { echo "no temp dir" >&2; exit 1; }
 trap 'rm -rf -- "$top"' EXIT
-total_pass=0 total_fail=0 skills=()
+total_pass=0 total_fail=0 skills=() pids=()
+# A background job ignores SIGINT, so an interrupt would leave every test file writing into the
+# tree the EXIT trap removes. Each runs in a process group of its own (set -m), which a kill of
+# the group stops with all it started.
+trap 'for j in "${pids[@]}"; do kill -TERM -- "-$j" 2>/dev/null; done; wait; exit 130' INT TERM HUP
 # tests/<name>/tests.sh (install.sh's) and private/tests.sh run as more "skills", named by their
 # folder; the second is a clone's own, where its private/ folder holds one.
 for t in "$here"/*/tests.sh "$here"/../tests/*/tests.sh "$here/../private/tests.sh"; do
@@ -18,11 +22,14 @@ for t in "$here"/*/tests.sh "$here"/../tests/*/tests.sh "$here/../private/tests.
     if [[ $# -gt 0 ]]; then hit=0; for w in "$@"; do [[ "$w" == "$sk" ]] && hit=1; done; [[ $hit -eq 1 ]] || continue; fi
     skills+=("$sk")
     d="$top/$sk"; mkdir -p "$d/tmp" "$d/fixtures"
+    set -m
     (
         cd "$d/tmp" || exit 1
         S="$S" TMP="$d/tmp" TEST_TMP="$d/tmp" TEST_FIXTURES="$d/fixtures" bash "$t" > "$d/out" 2>&1
         echo "$?" > "$d/rc"
     ) &
+    pids+=("$!")
+    set +m
 done
 wait
 for sk in "${skills[@]}"; do

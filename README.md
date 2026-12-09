@@ -52,7 +52,9 @@ bash <clone>/install.sh
 it: each top-level key they set replaces the live one whole (`hooks` included; `permissions` is
 merged key by key), a key set to `null` is removed, and every other live key stays.
 `permissions.allow` and `permissions.additionalDirectories` are never touched. The previous file is
-kept as `settings.json.pre-global`.
+kept as `settings.json.pre-global`, unless install seeded it itself (`settings.json.seeded` beside
+it holds the seed's checksum): of an unchanged seed no copy is kept, and a seed you changed since
+is kept as `settings.json.pre-merge`.
 
 ## Uninstall
 

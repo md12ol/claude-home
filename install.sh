@@ -6,17 +6,20 @@
 #                                           (agents/ too where the clone has one)
 #                                           and each private/rules/*.md into ~/.claude/rules/,
 #                                           seed settings.json when there is none, set core.hooksPath
-#     bash <clone>/install.sh --settings              also merge the repo's settings into ~/.claude/settings.json
+#     bash <clone>/install.sh --settings              also merge the repo's settings into ~/.claude/settings.json,
+#                                           keeping the old file as .pre-global, or .pre-merge for a changed seed
 #     bash <clone>/install.sh --uninstall             remove the links and put back whatever was there before;
 #                                           remove the settings.json install seeded (settings.json.seeded;
 #                                           an edited one is kept as .pre-uninstall), restore any .pre-global
-#                                           (a live settings.json changed since is kept as .pre-uninstall)
+#                                           (a live settings.json changed since is kept as .pre-uninstall);
+#                                           a .pre-merge and rules/ files of your own stay, named
 #
 # ~/.claude stays the app's folder (sessions, caches, credentials). The repo stays readable on its own.
 # settings.json is written, not linked: Claude Code rewrites that file itself, and an atomic write would
 # replace a link with a plain file. It is composed by hooks/settings_merge.py (Python 3): the live file
 # with settings.json, private/settings.json and ~/.claude/setup-settings.json laid over it, each where
 # it exists. skills/synced/ is app-managed; it moves into the repo (ignored).
+
 # The hooks and skills use bash 4 features (mapfile, associative arrays), so an older bash, such as
 # the one macOS ships, stops here before anything is touched; written so that bash 3 parses it.
 [ "${BASH_VERSINFO:-0}" -ge 4 ] 2>/dev/null || { echo "install.sh needs bash 4 or newer; this is bash ${BASH_VERSION:-unknown}" >&2; exit 1; }
@@ -79,7 +82,9 @@ installed_from() {
 mark_seed() {
     local s
     s="$(cksum < "$dot/settings.json" 2>/dev/null)" || s=""
-    printf '%s\n' "$s" > "$seeded"
+    printf '%s\n' "$s" 2>/dev/null > "$seeded" && return 0
+    echo "could not write $sd/settings.json.seeded, the mark of a settings.json install seeded: without it, --settings keeps the seed as the .pre-global uninstall puts back" >&2
+    return 1
 }
 seed_unchanged() {
     local s m=""
@@ -237,11 +242,13 @@ link_rules() {
     return "$r"
 }
 
-unlink_rules() {     # unlink_rules: remove the links link_rules made; all else in rules/ stays
-    local l
+unlink_rules() {     # unlink_rules: remove the links link_rules made; all else in rules/ stays, named
+    local l left=""
     for l in "$dot/rules"/*.md; do
-        own_rule "$l" && rm -f "$l" && echo "unlinked rules/${l##*/}"
+        own_rule "$l" && rm -f "$l" && echo "unlinked rules/${l##*/}" && continue
+        [[ -e "$l" ]] && left+="${left:+, }${l##*/}"
     done
+    [[ -z "$left" ]] || echo "left in $sd/rules/, which Claude Code still loads: $left (your own, or written by a skill)"
     return 0
 }
 
@@ -322,6 +329,9 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     # A settings.json left in place keeps its marker.
     [[ -n "$kept" ]] || rm -f "$seeded" || status=1
     note_numbered "$dot/settings.json.pre-global"
+    for c in "$dot/settings.json.pre-merge" "$dot/settings.json.pre-merge".[0-9]*; do
+        [[ -e "$c" ]] && echo "left $sd/${c##*/} in place: the seed as it was before a --settings merge, which uninstall does not put back; merge it by hand if you need it"
+    done
     rm -f "$dot/.hook_python" || status=1    # the guard hook's interpreter cache, written on its first run
     echo "uninstalled; the repo at $here is untouched"
     exit "$status"
@@ -367,7 +377,7 @@ place_settings() {   # place_settings: move the composed file over the live one;
     echo "could not write $sd/settings.json: the move into place failed" >&2
     return 1
 }
-if [[ -f "$live" && ! -f "$seeded" && ! -f "$live.pre-global" ]] && installed_from ""; then mark_seed; fi
+if [[ -f "$live" && ! -f "$seeded" && ! -f "$live.pre-global" ]] && installed_from ""; then mark_seed || settings_status=1; fi
 if [[ -z "$PY" ]]; then
     if [[ ! -f "$live" ]]; then
         echo "no $sd/settings.json seeded: no Python 3 found to compose it (install Python 3 and re-run)" >&2
@@ -383,7 +393,7 @@ elif ! keys="$(compose "$live" "$new")"; then
     echo "$sd/settings.json left alone: the settings could not be composed" >&2
     settings_status=1
 elif [[ ! -f "$live" ]]; then
-    if place_settings; then echo "seeded $sd/settings.json" && mark_seed; else settings_status=1; fi
+    if place_settings; then echo "seeded $sd/settings.json"; mark_seed || settings_status=1; else settings_status=1; fi
 elif [[ -z "$keys" ]]; then
     rm -f "$new"
     echo "settings.json unchanged"
@@ -399,7 +409,8 @@ elif [[ "${1:-}" == "--settings" && -f "$seeded" ]]; then
         copy="previous kept as ${prev##*/}, which uninstall does not put back: it changed since, or cksum could not check it"
     fi
     if place_settings; then
-        mark_seed && echo "merged the repo's settings into $sd/settings.json: $keys (install seeded it; $copy)"
+        echo "merged the repo's settings into $sd/settings.json: $keys (install seeded it; $copy)"
+        mark_seed || settings_status=1
     else
         settings_status=1
     fi

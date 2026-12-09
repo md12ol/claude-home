@@ -48,8 +48,10 @@ committed, and no other machine or person sees it. Write each fact where its lif
 - A rule for one machine only: that machine's `~/.claude/rules/<topic>.md`, in a file of its own,
   never one that is a link into the clone.
 - How the user wants Claude to work in every project: this file, or `private/rules/<topic>.md`,
-  through a commit to the config repo, where the clone's own repository tracks `private/`. In any
-  other clone: the config dir's `rules/<topic>.md`, in a file of its own, with no commit.
+  through a commit to the config repo, where the clone's own repository tracks `private/`:
+  `git -C <config dir>/hooks ls-files :/private` then lists files under it. In any other clone
+  (it lists nothing, or `private` alone): the config dir's `rules/<topic>.md`, in a file of its
+  own, with no commit.
 - A folder with no project setup: its `.claude-handoff.md` (light `/save`).
 
 When the user asks you to remember something, say which of these files it went to.
